@@ -285,6 +285,10 @@ function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   return normalizeProxyUrl(proxyUrlRaw);
 }
 
+export function resolveOutboundProxyUrl(targetUrl, proxyOptions = null) {
+  return resolveConnectionProxyUrl(targetUrl, proxyOptions) || normalizeProxyUrl(getEnvProxyUrl(targetUrl));
+}
+
 // Node 22 / OpenSSL 3.6 sends the PQ-hybrid X25519MLKEM768 group by default,
 // which some ISP DPI resets; classical groups pass, with NIST fallbacks for older servers.
 const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
@@ -505,9 +509,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     return await rawFetch(vercelRelayUrl, { ...options, headers: relayHeaders });
   }
 
-  const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
-  const envProxyUrl = connectionProxyUrl ? null : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
-  const proxyUrl = connectionProxyUrl || envProxyUrl;
+  const proxyUrl = resolveOutboundProxyUrl(targetUrl, proxyOptions);
   const forceFreshSocket = proxyOptions?.forceFreshSocket === true || options?.forceFreshSocket === true;
 
   // Protocol adapters that own their transport (wreq-js TLS impersonation)
