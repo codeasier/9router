@@ -23,6 +23,7 @@ import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm 
 import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 import PolicyEditorModal from "./components/PolicyEditorModal";
+import BulkPolicyEditorModal from "./components/BulkPolicyEditorModal";
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -38,6 +39,9 @@ export default function APIPageClient({ machineId }) {
   const [editError, setEditError] = useState("");
   const [editLimits, setEditLimits] = useState(() => limitFormFromKey(null));
   const [policyEditorKey, setPolicyEditorKey] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkEditorOpen, setBulkEditorOpen] = useState(false);
+  const [bulkResetting, setBulkResetting] = useState(false);
 
   const [requireApiKey, setRequireApiKey] = useState(false);
   const [requireLogin, setRequireLogin] = useState(true);
@@ -303,6 +307,12 @@ export default function APIPageClient({ machineId }) {
         } catch { /* fall through to empty render */ }
       }
       setKeys(existing);
+      // Prune selection to only existing keys
+      setSelectedIds(prev => {
+        const existingIds = new Set(existing.map(k => k.id));
+        const next = new Set([...prev].filter(id => existingIds.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
     } catch (error) {
       console.log("Error fetching data:", error);
     } finally {
@@ -692,10 +702,20 @@ export default function APIPageClient({ machineId }) {
         try {
           const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
           if (res.ok) {
-            setKeys(keys.filter((k) => k.id !== id));
+            setKeys(prev => prev.filter((k) => k.id !== id));
             setVisibleKeys(prev => {
               const next = new Set(prev);
               next.delete(id);
+              return next;
+            });
+            setSelectedIds(prev => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            setKeyStatuses(prev => {
+              const next = { ...prev };
+              delete next[id];
               return next;
             });
           }
@@ -776,6 +796,93 @@ export default function APIPageClient({ machineId }) {
 
   const handlePolicySaved = (updatedKey) => {
     setKeys(prev => prev.map(k => (k.id === updatedKey.id ? { ...k, policy: updatedKey.policy } : k)));
+  };
+
+  const handlePolicyReset = async (id, newStatus) => {
+    if (newStatus) setKeyStatuses(prev => ({ ...prev, [id]: newStatus }));
+    else {
+      try {
+        const res = await fetch(`/api/keys/${id}/status`, { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          setKeyStatuses(prev => ({ ...prev, [id]: data.status }));
+        }
+      } catch {}
+    }
+  };
+
+  const toggleSelect = (id) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds(prev => {
+      if (prev.size === keys.length) return new Set();
+      return new Set(keys.map(k => k.id));
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const handleBulkReset = async () => {
+    if (selectedIds.size === 0 || bulkResetting) return;
+    setBulkResetting(true);
+    try {
+      const res = await fetch("/api/keys/bulk/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: Array.from(selectedIds) }),
+      });
+      const data = await res.json();
+      if (res.ok && data.results) {
+        const nextStatuses = { ...keyStatuses };
+        for (const r of data.results) {
+          if (r.ok && r.status) nextStatuses[r.id] = r.status;
+        }
+        setKeyStatuses(nextStatuses);
+      }
+    } catch (e) {
+      console.log("Bulk reset failed:", e);
+    } finally {
+      setBulkResetting(false);
+    }
+  };
+
+  const handleSingleReset = async (id) => {
+    try {
+      const res = await fetch(`/api/keys/${id}/reset`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status) setKeyStatuses(prev => ({ ...prev, [id]: data.status }));
+      }
+    } catch (e) { console.log("Reset failed:", e); }
+  };
+
+  const handleBulkPolicySaved = (results) => {
+    if (!Array.isArray(results)) return;
+    const policyById = new Map();
+    for (const r of results) {
+      if (r.ok && r.key) policyById.set(r.id, r.key.policy);
+    }
+    if (policyById.size > 0) {
+      setKeys(prev => prev.map(k => policyById.has(k.id) ? { ...k, policy: policyById.get(k.id) } : k));
+    }
+    // Refresh statuses for updated keys
+    (async () => {
+      try {
+        const res = await fetch("/api/keys/status", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          setKeyStatuses(data.statuses || {});
+        }
+      } catch {}
+    })();
+    clearSelection();
   };
 
   const policySummary = (policy) => {
@@ -1115,6 +1222,37 @@ export default function APIPageClient({ machineId }) {
           </div>
         )}
 
+        {keys.length > 0 && (
+          <div className="flex items-center justify-between mb-3 px-1 py-2 rounded-lg bg-surface-2/50 border border-border/50">
+            <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={selectedIds.size === keys.length && keys.length > 0}
+                onChange={toggleSelectAll}
+                className="rounded border-border w-4 h-4"
+              />
+              <span className={selectedIds.size > 0 ? "text-primary font-medium" : "text-text-muted"}>
+                {selectedIds.size > 0 ? `${selectedIds.size} selected` : "Select all"}
+              </span>
+            </label>
+            {selectedIds.size > 0 ? (
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="secondary" icon="restart_alt" onClick={handleBulkReset} disabled={bulkResetting}>
+                  {bulkResetting ? "Resetting…" : `Reset (${selectedIds.size})`}
+                </Button>
+                <Button size="sm" icon="tune" onClick={() => setBulkEditorOpen(true)}>
+                  Bulk Edit ({selectedIds.size})
+                </Button>
+                <button onClick={clearSelection} className="text-xs text-text-muted hover:text-primary px-2 py-1">
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs text-text-muted">Tick keys to bulk edit policy or reset quota</span>
+            )}
+          </div>
+        )}
+
         {keys.length === 0 ? (
           <div className="text-center py-12">
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
@@ -1128,13 +1266,18 @@ export default function APIPageClient({ machineId }) {
           </div>
         ) : (
           <div className="flex flex-col">
-            {keys.map((key) => (
+            {keys.map((key) => {
+              const st = keyStatuses[key.id];
+              const breakerOpen = !!(st?.breaker || st?.providerBreakers?.length);
+              const isSelected = selectedIds.has(key.id);
+              return (
               <div
                 key={key.id}
                 className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-3.5 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
               >
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-2">
+                    <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(key.id)} aria-label={`Select ${key.name}`} />
                     <p className="truncate text-sm font-medium">{key.name}</p>
                     {key.isActive === false && (
                       <span className="rounded-full bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-orange-600 dark:text-orange-400">Paused</span>
@@ -1181,35 +1324,30 @@ export default function APIPageClient({ machineId }) {
                       {policySummary(key.policy)}
                     </p>
                   )}
-                  {(() => {
-                    const st = keyStatuses[key.id];
-                    if (!st) return null;
-                    const breakerOpen = !!(st.breaker || st.providerBreakers?.length);
-                    return (
-                      <p className={`text-xs mt-1 flex items-center gap-2 flex-wrap ${breakerOpen ? "text-red-500" : "text-text-muted"}`}>
-                        {breakerOpen && (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="material-symbols-outlined text-[12px]">block</span>
-                            breaker open
-                          </span>
-                        )}
-                        {st.maxConcurrent ? (
-                          <span className={st.inflight >= st.maxConcurrent ? "text-red-500" : undefined}>
-                            {st.inflight}/{st.maxConcurrent} in-flight
-                          </span>
-                        ) : st.inflight > 0 ? (
-                          <span>{st.inflight} in-flight</span>
-                        ) : null}
-                        <span>today ${fmtStatusUsd(st.usage?.day)}</span>
-                        <span>week ${fmtStatusUsd(st.usage?.week)}</span>
-                        {st.budgets?.length > 0 && (
-                          <span>
-                            {st.budgets.map((b) => `${b.provider === "*" ? "all" : b.provider}: $${fmtStatusUsd(b.spentUsd)}/${fmtStatusUsd(b.limitUsd)} ${b.period}`).join(" · ")}
-                          </span>
-                        )}
-                      </p>
-                    );
-                  })()}
+                  {st && (
+                    <p className={`text-xs mt-1 flex items-center gap-2 flex-wrap ${breakerOpen ? "text-red-500" : "text-text-muted"}`}>
+                      {breakerOpen && (
+                        <span className="inline-flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[12px]">block</span>
+                          breaker open
+                        </span>
+                      )}
+                      {st.maxConcurrent ? (
+                        <span className={st.inflight >= st.maxConcurrent ? "text-red-500" : undefined}>
+                          {st.inflight}/{st.maxConcurrent} in-flight
+                        </span>
+                      ) : st.inflight > 0 ? (
+                        <span>{st.inflight} in-flight</span>
+                      ) : null}
+                      <span>today ${fmtStatusUsd(st.usage?.day)}</span>
+                      <span>week ${fmtStatusUsd(st.usage?.week)}</span>
+                      {st.budgets?.length > 0 && (
+                        <span>
+                          {st.budgets.map((b) => `${b.provider === "*" ? "all" : b.provider}: $${fmtStatusUsd(b.spentUsd)}/${fmtStatusUsd(b.limitUsd)} ${b.period}`).join(" · ")}
+                        </span>
+                      )}
+                    </p>
+                  )}
                   {key.isActive === false && (
                     <p className="text-xs text-orange-500 mt-1">Paused</p>
                   )}
@@ -1227,6 +1365,15 @@ export default function APIPageClient({ machineId }) {
                   <button onClick={() => setPolicyEditorKey(key)} title="Configure policy" className="p-2 text-primary">
                     <span className="material-symbols-outlined text-[18px]">tune</span>
                   </button>
+                  {breakerOpen && (
+                    <button
+                      onClick={() => handleSingleReset(key.id)}
+                      className="p-2 rounded hover:bg-amber-500/10 text-amber-600 dark:text-amber-400 transition-colors"
+                      title="Reset breaker (clear quota cooldown)"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">restart_alt</span>
+                    </button>
+                  )}
                   <Toggle
                     size="sm"
                     checked={key.isActive ?? true}
@@ -1275,7 +1422,8 @@ export default function APIPageClient({ machineId }) {
                   />
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
@@ -1286,6 +1434,14 @@ export default function APIPageClient({ machineId }) {
         apiKeyRecord={policyEditorKey}
         onClose={() => setPolicyEditorKey(null)}
         onSaved={handlePolicySaved}
+        onReset={handlePolicyReset}
+      />
+      <BulkPolicyEditorModal
+        isOpen={bulkEditorOpen}
+        selectedIds={selectedIds}
+        keys={keys}
+        onClose={() => setBulkEditorOpen(false)}
+        onSaved={handleBulkPolicySaved}
       />
 
       {/* Add Key Modal */}
