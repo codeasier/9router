@@ -1,23 +1,16 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import Card from "@/shared/components/Card";
 import { Button } from "@/shared/components";
 import PricingModal from "@/shared/components/PricingModal";
 
 export default function PricingSettingsPage() {
-  const router = useRouter();
   const [showModal, setShowModal] = useState(false);
   const [currentPricing, setCurrentPricing] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    loadPricing();
-  }, []);
-
   const loadPricing = async () => {
-    setLoading(true);
     try {
       const response = await fetch("/api/pricing");
       if (response.ok) {
@@ -30,6 +23,10 @@ export default function PricingSettingsPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    loadPricing();
+  }, []);
 
   const handlePricingUpdated = () => {
     loadPricing();
@@ -52,7 +49,11 @@ export default function PricingSettingsPage() {
   };
 
   return (
+<<<<<<<< HEAD:src/app/(dashboard)/dashboard/settings/pricing/page.js
     <div className="max-w-5xl mx-auto space-y-6">
+========
+    <div className="space-y-6">
+>>>>>>>> 4c402d8f (fix(ui): mount Pricing in the dashboard System menu so custom rates are reachable):src/app/(dashboard)/dashboard/pricing/page.js
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div>
