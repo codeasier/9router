@@ -105,11 +105,11 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
         aria-modal="true"
         aria-label="Pricing Configuration"
         tabIndex={-1}
-        className="relative lg-glass-strong rounded-[28px] lg-materialize max-w-6xl w-full max-h-[90vh] overflow-hidden flex flex-col"
+        className="relative bg-surface shadow-xl rounded-[28px] lg-materialize max-w-6xl w-full max-h-[90vh] overflow-hidden flex flex-col"
       >
         {/* Header */}
-        <div className="p-4 border-b border-border flex items-center justify-between">
-          <h2 className="text-xl font-semibold">Pricing Configuration</h2>
+        <div className="p-4 border-b border-border-subtle flex items-center justify-between bg-surface">
+          <h2 className="text-xl font-semibold text-text-main">Pricing Configuration</h2>
           <button
             type="button"
             onClick={onClose}
@@ -121,14 +121,14 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-4">
+        <div className="flex-1 overflow-auto p-4 bg-surface">
           {loading ? (
             <div className="text-center py-8 text-text-muted">Loading pricing data...</div>
           ) : (
             <div className="space-y-6">
               {/* Instructions */}
-              <div className="bg-surface-2 border border-border rounded-lg p-3 text-sm">
-                <p className="font-medium mb-1">Pricing Rates Format</p>
+              <div className="bg-surface-2 border border-border-subtle rounded-lg p-3 text-sm">
+                <p className="font-medium mb-1 text-text-main">Pricing Rates Format</p>
                 <p className="text-text-muted">
                   All rates are in <strong>dollars per million tokens</strong> ($/1M tokens).
                   Example: Input rate of 2.50 means $2.50 per 1,000,000 input tokens.
@@ -139,8 +139,8 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
               {allProviders.map(provider => {
                 const models = Object.keys(pricingData[provider]).sort();
                 return (
-                  <div key={provider} className="border border-border rounded-lg overflow-hidden">
-                    <div className="bg-surface-2 px-4 py-2 font-semibold text-sm">
+                  <div key={provider} className="border border-border-subtle rounded-lg overflow-hidden bg-surface">
+                    <div className="bg-surface-2 px-4 py-2 font-semibold text-sm text-text-main">
                       {provider.toUpperCase()}
                     </div>
                     <div className="overflow-x-auto">
@@ -155,10 +155,10 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
                             <th className="px-3 py-2 text-right">Cache Creation</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-border">
+                        <tbody className="divide-y divide-border-subtle">
                           {models.map(model => (
                             <tr key={model} className="hover:bg-surface-2/50">
-                              <td className="px-3 py-2 font-medium">{model}</td>
+                              <td className="px-3 py-2 font-medium text-text-main">{model}</td>
                               {pricingFields.map(field => (
                                 <td key={field} className="px-3 py-2">
                                   <input
@@ -168,7 +168,7 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
                                     aria-label={`${model} ${field} rate`}
                                     value={pricingData[provider][model][field] || 0}
                                     onChange={(e) => handlePricingChange(provider, model, field, e.target.value)}
-                                    className="w-20 px-2 py-1 text-right bg-surface border border-border rounded focus:outline-none focus:border-primary"
+                                    className="w-20 px-2 py-1 text-right bg-surface text-text-main border border-border rounded focus:outline-none focus:border-primary"
                                   />
                                 </td>
                               ))}
@@ -191,7 +191,7 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-border flex items-center justify-between gap-2">
+        <div className="p-4 border-t border-border-subtle flex items-center justify-between gap-2 bg-surface">
           <button
             type="button"
             onClick={handleReset}
