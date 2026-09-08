@@ -289,6 +289,25 @@ export function resolveOutboundProxyUrl(targetUrl, proxyOptions = null) {
   return resolveConnectionProxyUrl(targetUrl, proxyOptions) || normalizeProxyUrl(getEnvProxyUrl(targetUrl));
 }
 
+/**
+ * Build per-request proxyOptions from a connection's providerSpecificData.
+ * Chat and image must pass this into proxyAwareFetch — global fetch only
+ * honors Settings → Outbound Proxy (env), not the connection-level pool.
+ */
+export function buildCredentialProxyOptions(credentials) {
+  const data = credentials?.providerSpecificData || {};
+  return {
+    connectionProxyEnabled: data.connectionProxyEnabled === true,
+    connectionProxyUrl: data.connectionProxyUrl || "",
+    connectionNoProxy: data.connectionNoProxy || "",
+    vercelRelayUrl: data.vercelRelayUrl || "",
+    // Strict pools must never silently fall back to a direct connection —
+    // honored on the Cursor AgentService h2 path and in proxyFetch (#4333).
+    proxyPoolId: data.connectionProxyPoolId || null,
+    strictProxy: data.strictProxy === true,
+  };
+}
+
 // Node 22 / OpenSSL 3.6 sends the PQ-hybrid X25519MLKEM768 group by default,
 // which some ISP DPI resets; classical groups pass, with NIST fallbacks for older servers.
 const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
