@@ -28,11 +28,18 @@ const CODEX_SSE_HANDSHAKE_EVENT_TYPES = new Set([
   "response.created", "response.in_progress", "response.metadata", "codex.rate_limits", "codex.response.metadata",
 ]);
 const CODEX_SSE_BOOTSTRAP_MAX_EVENTS = 16;
+// Reasoning deltas are user-visible output too: Codex always streams a reasoning
+// summary first (transformRequest forces summary:"auto"), so leaving them out of
+// this gate held the whole thinking phase back until the first answer token.
 const CODEX_SSE_USER_OUTPUT_PATTERNS = [
   "event: response.output_text.delta",
   "event: response.function_call_arguments.delta",
+  "event: response.reasoning_summary_text.delta",
+  "event: response.reasoning_text.delta",
   '"type":"response.output_text.delta"',
   '"type":"response.function_call_arguments.delta"',
+  '"type":"response.reasoning_summary_text.delta"',
+  '"type":"response.reasoning_text.delta"',
 ];
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
