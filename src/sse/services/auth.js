@@ -261,6 +261,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       // Eligible accounts left for this request. Executors use it to tell whether an
       // in-stream overload can still fail over to another account.
       availableAccountCount: availableConnections.length,
+      // The Codex SSE peek is only needed when another currently available
+      // account can receive a transparent retry.
+      hasAlternateConnection: availableConnections.length > 1,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
