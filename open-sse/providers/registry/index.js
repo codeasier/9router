@@ -126,7 +126,6 @@ import p119 from "./selfhosted-embedding.js";
 import p120 from "./fish-audio.js";
 import p121 from "./alitp-intl.js";
 import p122 from "./xquik.js";
-import p124 from "./step-plan.js";
 import p125 from "./tokenharbor.js";
 import p126 from "./dahl.js";
 import p127 from "./atria.js";
@@ -155,6 +154,8 @@ import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
+import volceapi from "./volceapi.js";
+import stepPlan from "./step-plan.js";
 export default [
   p0,
   p1,
@@ -310,4 +311,6 @@ export default [
   p158,
   p159,
   p160,
+  volceapi,
+  stepPlan,
 ];

@@ -143,7 +143,9 @@
     "qwencloud": "qwencloud",
     "qwen-cloud": "qwencloud",
     "gaip": "google-ai-plan",
-    "google-ai-plan": "google-ai-plan"
+    "google-ai-plan": "google-ai-plan",
+    "volce": "volceapi",
+    "volceapi": "volceapi"
   },
   "idToAlias": {
     "agnes": "agnes",
@@ -288,6 +290,7 @@
     "vercel-ai-gateway": "vercel-ai-gateway",
     "vertex": "vertex",
     "vertex-partner": "vertex-partner",
+    "volceapi": "volceapi",
     "volcengine-ark": "volcengine-ark",
     "voyage-ai": "voyage-ai",
     "xai": "xai",
@@ -422,6 +425,7 @@
     "veo-free",
     "vertex",
     "vertex-partner",
+    "volceapi",
     "volcengine-ark",
     "voyage-ai",
     "xai",
