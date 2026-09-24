@@ -13,6 +13,8 @@ import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeReq
 import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { mergeCustomHeaders, mergeNormalizedCustomHeaders } from "../utils/customHeaders.js";
 import { applyRequestBodyOverrides, resolveRequestHeaderOverrides } from "../services/requestOverrides.js";
+import { PROVIDER_ID_TO_ALIAS, getModelDropResponsesReasoningSummary } from "../config/providerModels.js";
+import { FORMATS } from "../translator/formats.js";
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
 
 // wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
@@ -156,6 +158,19 @@ export class DefaultExecutor extends BaseExecutor {
       }
       stripUnsupportedParams(this.provider, model, transformed);
       applyRequestBodyOverrides(transformed, this.config.requestOverrides, model);
+
+      const alias = PROVIDER_ID_TO_ALIAS[this.provider] || this.provider;
+      const dropResponsesReasoningSummary = getModelDropResponsesReasoningSummary(alias, model);
+      const targetFormat = credentials?.runtimeTransport?.format;
+      if (
+        dropResponsesReasoningSummary &&
+        targetFormat === FORMATS.OPENAI_RESPONSES &&
+        transformed.reasoning &&
+        typeof transformed.reasoning === "object"
+      ) {
+        delete transformed.reasoning.summary;
+        if (Object.keys(transformed.reasoning).length === 0) delete transformed.reasoning;
+      }
     }
 
     // Fingerprint work must happen on the final business body: token savers,
