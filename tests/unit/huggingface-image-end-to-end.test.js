@@ -12,10 +12,15 @@
  * fal's own JSON → 200 with `{ images: [{ url: "data:image/jpeg;base64,…" }] }`.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { handleImageGenerationCore } from "../../open-sse/handlers/imageGenerationCore.js";
+import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
 
-const originalFetch = global.fetch;
+vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  proxyAwareFetch: vi.fn(),
+}));
+
 const CREDS = { apiKey: "hf_test_token" };
 
 // A 1x1 transparent PNG — enough to prove the bytes survive the round trip.
@@ -54,11 +59,7 @@ async function generate(body, model) {
 
 describe("HuggingFace image generation — end to end", () => {
   beforeEach(() => {
-    global.fetch = vi.fn().mockResolvedValue(mockFalResponse());
-  });
-
-  afterEach(() => {
-    global.fetch = originalFetch;
+    proxyAwareFetch.mockReset().mockResolvedValue(mockFalResponse());
   });
 
   it("posts fal's own text-to-image payload to the fal-ai router path", async () => {
@@ -66,7 +67,7 @@ describe("HuggingFace image generation — end to end", () => {
 
     expect(result.success).toBe(true);
 
-    const [url, init] = global.fetch.mock.calls[0];
+    const [url, init] = proxyAwareFetch.mock.calls[0];
     expect(url).toBe("https://router.huggingface.co/fal-ai/fal-ai/flux/schnell");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body)).toEqual({ prompt: "a lighthouse at dusk", sync_mode: true });
@@ -75,14 +76,14 @@ describe("HuggingFace image generation — end to end", () => {
   it("authenticates with the connection's API key", async () => {
     await generate({ prompt: "x" }, "black-forest-labs/FLUX.1-schnell");
 
-    const [, init] = global.fetch.mock.calls[0];
+    const [, init] = proxyAwareFetch.mock.calls[0];
     expect(init.headers.Authorization).toBe("Bearer hf_test_token");
   });
 
   it("never touches the dead api-inference host", async () => {
     await generate({ prompt: "x" }, "black-forest-labs/FLUX.1-schnell");
 
-    expect(global.fetch.mock.calls[0][0]).not.toContain("api-inference.huggingface.co");
+    expect(proxyAwareFetch.mock.calls[0][0]).not.toContain("api-inference.huggingface.co");
   });
 
   it("posts an image-to-image request with the source image in fal's image_urls", async () => {
@@ -93,7 +94,7 @@ describe("HuggingFace image generation — end to end", () => {
 
     expect(result.success).toBe(true);
 
-    const [url, init] = global.fetch.mock.calls[0];
+    const [url, init] = proxyAwareFetch.mock.calls[0];
     expect(url).toBe("https://router.huggingface.co/fal-ai/fal-ai/qwen-image-edit");
     expect(JSON.parse(init.body)).toEqual({
       prompt: "make it snow",
@@ -116,7 +117,7 @@ describe("HuggingFace image generation — end to end", () => {
     expect(result.success).toBe(false);
     expect(result.status).toBe(400);
     expect(result.error).toMatch(/requires a source image/i);
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(proxyAwareFetch).not.toHaveBeenCalled();
   });
 
   it("rejects a model with no router mapping before calling upstream", async () => {
@@ -125,7 +126,7 @@ describe("HuggingFace image generation — end to end", () => {
     expect(result.success).toBe(false);
     expect(result.status).toBe(400);
     expect(result.error).toMatch(/no HuggingFace router mapping/i);
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(proxyAwareFetch).not.toHaveBeenCalled();
   });
 
   it("returns the image fal sent as a data URI as base64 to the client", async () => {
@@ -179,7 +180,7 @@ describe("HuggingFace image generation — end to end", () => {
       log: null,
     });
 
-    const [url, init] = global.fetch.mock.calls[0];
+    const [url, init] = proxyAwareFetch.mock.calls[0];
     expect(url).toBe("https://tgi.internal/my-org/my-tgi-model");
     expect(JSON.parse(init.body)).toEqual({ inputs: "x" });
     const payload = await result.response.json();
@@ -187,7 +188,7 @@ describe("HuggingFace image generation — end to end", () => {
   });
 
   it("keeps the legacy payload for a fal-mapped model on a self-hosted endpoint", async () => {
-    global.fetch = vi.fn().mockResolvedValue(mockBinaryResponse());
+    proxyAwareFetch.mockReset().mockResolvedValue(mockBinaryResponse());
 
     await handleImageGenerationCore({
       body: { prompt: "x" },
@@ -196,11 +197,11 @@ describe("HuggingFace image generation — end to end", () => {
       log: null,
     });
 
-    expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({ inputs: "x" });
+    expect(JSON.parse(proxyAwareFetch.mock.calls[0][1].body)).toEqual({ inputs: "x" });
   });
 
   it("surfaces an upstream error instead of a broken image", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
+    proxyAwareFetch.mockResolvedValue({
       ok: false,
       status: 402,
       text: async () => JSON.stringify({ error: "You have depleted your monthly included credits." }),
