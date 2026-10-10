@@ -2,7 +2,7 @@ import { BaseExecutor } from "./base.js";
 import { randomUUID } from "node:crypto";
 import { PROVIDERS, PROVIDER_OAUTH } from "../config/providers.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE, mergeAnthropicBeta } from "../providers/shared.js";
-import { resolveOpenAICompatibleApiType } from "../services/provider.js";
+import { getTargetFormat, resolveOpenAICompatibleApiType } from "../services/provider.js";
 import { OAUTH_ENDPOINTS, buildKimiHeaders, NOUS_ATTRIBUTION } from "../config/appConstants.js";
 import { buildClineHeaders } from "../shared/clineAuth.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
@@ -15,6 +15,7 @@ import { mergeCustomHeaders, mergeNormalizedCustomHeaders } from "../utils/custo
 import { applyRequestBodyOverrides, resolveRequestHeaderOverrides } from "../services/requestOverrides.js";
 import { PROVIDER_ID_TO_ALIAS, getModelDropResponsesReasoningSummary } from "../config/providerModels.js";
 import { FORMATS } from "../translator/formats.js";
+import { normalizeResponsesMessageTypes } from "../translator/formats/responsesApi.js";
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
 
 // wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
@@ -173,14 +174,14 @@ export class DefaultExecutor extends BaseExecutor {
       }
     }
 
-    // Fingerprint work must happen on the final business body: token savers,
-    // schema fallbacks and reasoning injection can all reshape it.
-    return finalizeClaudeRequest(
-      injectReasoningContent({ provider: this.provider, model, body: transformed }),
-      this.provider,
-      this.config.format,
-      credentials
-    );
+    const finalBody = injectReasoningContent({ provider: this.provider, model, body: transformed });
+    // Normalize at the outbound boundary: same-format requests skip translation.
+    // Runtime/model transport overrides take precedence over the node's apiType.
+    const targetFormat = credentials?.runtimeTransport?.format || getTargetFormat(this.provider, credentials);
+    if (targetFormat === FORMATS.OPENAI_RESPONSES && Array.isArray(finalBody?.input)) {
+      return { ...finalBody, input: normalizeResponsesMessageTypes(finalBody.input) };
+    }
+    return finalizeClaudeRequest(finalBody, this.provider, this.config.format, credentials);
   }
 
   applyNousAttribution(model, body, stream, credentials) {
