@@ -36,6 +36,7 @@ import {
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIdentity.js";
 import { mergeCustomHeaders } from "../../../../../../open-sse/utils/customHeaders.js";
+import { isCodexFamilyProvider } from "open-sse/providers/codexFamily.js";
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
@@ -206,6 +207,8 @@ const OAUTH_TEST_CONFIG = {
     refreshable: true,
   },
 };
+// Same probe as Codex. A null entry makes the test route say the provider is unsupported.
+OAUTH_TEST_CONFIG["codex-backup"] = OAUTH_TEST_CONFIG.codex;
 
 /**
  * Classify an OAuth probe response as success / soft-success / hard-fail.
@@ -319,7 +322,7 @@ async function refreshOAuthToken(connection) {
     }
 
     if (
-      provider === "codex" ||
+      isCodexFamilyProvider(provider) ||
       provider === "google-ai-plan" ||
       provider === "grok-cli" ||
       provider === "xai" ||
