@@ -1,13 +1,17 @@
 # Codex Responses transports
 
-Codex OAuth models use the ChatGPT Codex backend. For GPT-6.1 Sol, select a transport through the model ID:
+Codex OAuth models use the ChatGPT Codex backend. For GPT-6.1 Sol and GPT-6.2 Sol, select a transport through the model ID:
 
 | Gateway model | Upstream model | Transport | Parallel tool calls |
 |---|---|---|---|
 | `cx/gpt-6.1-sol` | `gpt-6.1-sol` | Codex Responses Lite | Forced off, matching the Codex Lite protocol |
 | `cx/gpt-6.1-sol-parallel` | `gpt-6.1-sol` | Ordinary Responses | Preserves the caller's explicit `true` or `false`; omission leaves the upstream default |
+| `cx/gpt-6.2-sol` | `gpt-6.2-sol` | Codex Responses Lite | Forced off, matching the Codex Lite protocol |
+| `cx/gpt-6.2-sol-parallel` | `gpt-6.2-sol` | Ordinary Responses | Preserves the caller's explicit `true` or `false`; omission leaves the upstream default |
 
-The alias uses the same Codex OAuth connections, model limits, supported reasoning levels and pricing as the original model. It selects a request protocol, not a different model or reasoning tier. Thinking suffixes such as `cx/gpt-6.1-sol-parallel(high)` also work.
+The aliases use the same Codex OAuth connections, model limits, supported reasoning levels and pricing as the original model. They select a request protocol, not a different model or reasoning tier. Thinking suffixes such as `cx/gpt-6.1-sol-parallel(high)` and `cx/gpt-6.2-sol-parallel(high)` also work.
+
+When an instance runs with `allowComboModelsOnly`, publish the parallel alias as a combo (for example `gpt-6.2-sol-parallel` → `cx/gpt-6.2-sol-parallel`); a registry id that is not in `GET /v1/models` is rejected before routing.
 
 For OpenCode or another Responses client, change the configured model to the parallel alias and send ordinary Responses input and tools:
 
