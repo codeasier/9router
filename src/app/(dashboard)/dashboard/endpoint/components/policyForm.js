@@ -5,6 +5,7 @@ export function policyToEditorState(policy) {
     ...policyToFormState(policy),
     providerAccess: policy?.providerAccess === "allowlist" ? "allowlist" : "unlimited",
     blockedCombosText: Array.isArray(policy?.blockedCombos) ? policy.blockedCombos.join("\n") : "",
+    blockedProvidersText: Array.isArray(policy?.blockedProviders) ? policy.blockedProviders.join("\n") : "",
   };
 }
 
@@ -39,11 +40,11 @@ function breakerFromForm(form) {
   };
 }
 
-function blockedCombosFromForm(value) {
+function linesFromForm(value) {
   const seen = new Set();
-  return value.split(/\r?\n/).map((pattern) => pattern.trim()).filter((pattern) => {
-    const key = pattern.toLowerCase();
-    if (!pattern || seen.has(key)) return false;
+  return String(value ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => {
+    const key = line.toLowerCase();
+    if (!line || seen.has(key)) return false;
     seen.add(key);
     return true;
   });
@@ -55,7 +56,8 @@ export function policyPatchFromForm(form, fields) {
   const patch = {};
   if (fields.providerAccess) patch.providerAccess = form.providerAccess === "allowlist" ? "allowlist" : "unlimited";
   if (fields.budgets) patch.budgets = budgetsFromForm(form.budgets);
-  if (fields.blockedCombos) patch.blockedCombos = blockedCombosFromForm(form.blockedCombosText);
+  if (fields.blockedCombos) patch.blockedCombos = linesFromForm(form.blockedCombosText);
+  if (fields.blockedProviders) patch.blockedProviders = linesFromForm(form.blockedProvidersText);
   if (fields.maxConcurrent) patch.maxConcurrent = concurrencyFromForm(form.maxConcurrent);
   if (fields.breaker) patch.breaker = breakerFromForm(form);
   return patch;
@@ -63,10 +65,11 @@ export function policyPatchFromForm(form, fields) {
 
 export function policyFromEditorState(form) {
   const policy = policyPatchFromForm(form, {
-    providerAccess: true, budgets: true, blockedCombos: true, maxConcurrent: true,
+    providerAccess: true, budgets: true, blockedCombos: true, blockedProviders: true, maxConcurrent: true,
   });
   if (!policy.budgets.length) delete policy.budgets;
   if (!policy.blockedCombos.length) delete policy.blockedCombos;
+  if (!policy.blockedProviders.length) delete policy.blockedProviders;
   if (policy.maxConcurrent == null) delete policy.maxConcurrent;
   if (policy.budgets || policy.maxConcurrent) policy.breaker = breakerFromForm(form);
   // An empty allowlist is a real deny-all policy and must never become null.

@@ -10,6 +10,7 @@ describe("key policy editor serialization", () => {
     const form = policyToEditorState(null);
     expect(form.providerAccess).toBe("unlimited");
     expect(form.blockedCombosText).toBe("");
+    expect(form.blockedProvidersText).toBe("");
     expect(policyFromEditorState(form)).toBeNull();
   });
 
@@ -28,6 +29,7 @@ describe("key policy editor serialization", () => {
         { provider: "codex", limitUsd: 0, period: "day" },
       ],
       blockedCombos: ["GPT-Pro-*", "private"],
+      blockedProviders: ["XAI", "*-backup"],
       maxConcurrent: 8,
       breaker: { mode: "period", durationMinutes: 30 },
     };
@@ -58,6 +60,11 @@ describe("key policy editor serialization", () => {
     const form = { ...policyToEditorState(null), blockedCombosText: "  GPT-Pro-*\r\n\nprivate\ngpt-pro-*  " };
     expect(policyFromEditorState(form)).toEqual({ providerAccess: "unlimited", blockedCombos: ["GPT-Pro-*", "private"] });
   });
+
+  it("saves provider blocks and deduplicates them without losing their spelling", () => {
+    const form = { ...policyToEditorState(null), blockedProvidersText: "  XAI \r\n\n*-backup\nxai  " };
+    expect(policyFromEditorState(form)).toEqual({ providerAccess: "unlimited", blockedProviders: ["XAI", "*-backup"] });
+  });
 });
 
 describe("bulk key policy field selection", () => {
@@ -73,8 +80,8 @@ describe("bulk key policy field selection", () => {
 
   it("distinguishes intentional clears from omitted fields", () => {
     expect(policyPatchFromForm(policyToEditorState(null), {
-      budgets: true, blockedCombos: true, maxConcurrent: true,
-    })).toEqual({ budgets: [], blockedCombos: [], maxConcurrent: null });
+      budgets: true, blockedCombos: true, blockedProviders: true, maxConcurrent: true,
+    })).toEqual({ budgets: [], blockedCombos: [], blockedProviders: [], maxConcurrent: null });
   });
 
   it("updates provider mode independently of budgets and breaker", () => {

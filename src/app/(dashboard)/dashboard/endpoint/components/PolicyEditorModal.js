@@ -27,6 +27,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
   const [budgets, setBudgets] = useState(initialForm.budgets);
   const [providerAccess, setProviderAccess] = useState(initialForm.providerAccess);
   const [blockedCombosText, setBlockedCombosText] = useState(initialForm.blockedCombosText);
+  const [blockedProvidersText, setBlockedProvidersText] = useState(initialForm.blockedProvidersText);
   const [maxConcurrent, setMaxConcurrent] = useState(initialForm.maxConcurrent);
   const [breakerMode, setBreakerMode] = useState(initialForm.breakerMode);
   const [breakerMinutes, setBreakerMinutes] = useState(initialForm.breakerMinutes);
@@ -46,6 +47,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
     setBudgets(form.budgets);
     setProviderAccess(form.providerAccess);
     setBlockedCombosText(form.blockedCombosText);
+    setBlockedProvidersText(form.blockedProvidersText);
     setMaxConcurrent(form.maxConcurrent);
     setBreakerMode(form.breakerMode);
     setBreakerMinutes(form.breakerMinutes);
@@ -130,7 +132,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
     let payload;
     try {
       payload = policyFromEditorState({
-        budgets, providerAccess, blockedCombosText, maxConcurrent, breakerMode, breakerMinutes,
+        budgets, providerAccess, blockedCombosText, blockedProvidersText, maxConcurrent, breakerMode, breakerMinutes,
       });
     } catch (e) {
       setError(e.message);
@@ -344,6 +346,12 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
           <label htmlFor="policy-blocked-combos" className="block text-sm font-medium mb-1">Blocked Combos</label>
           <p className="text-xs text-text-muted mb-2">One combo name or pattern per line. Matching ignores case; * matches any characters. Example: gpt-pro-*. Aliases resolving to a blocked combo are also denied before its members run.</p>
           <textarea id="policy-blocked-combos" value={blockedCombosText} onChange={(e) => setBlockedCombosText(e.target.value)} rows={3} placeholder="gpt-pro-*" className={selectClass + " w-full font-mono"} />
+        </div>
+
+        <div>
+          <label htmlFor="policy-blocked-providers" className="block text-sm font-medium mb-1">Blocked Providers</label>
+          <p className="text-xs text-text-muted mb-2">One provider ID or pattern per line. Matching ignores case; * matches any characters. Example: xai or *-backup. Blocked providers return 403 before any upstream request, in both access modes.</p>
+          <textarea id="policy-blocked-providers" value={blockedProvidersText} onChange={(e) => setBlockedProvidersText(e.target.value)} rows={3} placeholder="xai" className={selectClass + " w-full font-mono"} />
         </div>
 
         {/* Concurrency — independent from budget/breaker, placed after */}

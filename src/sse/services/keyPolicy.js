@@ -5,6 +5,7 @@
 // Policy shape (stored as JSON in apiKeys.policy):
 //   {
 //     providerAccess: "unlimited"|"allowlist",  // default: unlimited (legacy behavior)
+//     blockedProviders: ["xai", "*-backup"],     // explicit deny in every mode
 //     blockedCombos: ["combo-name"],
 //     budgets: [{ provider: "codex"|"*" , limitUsd: 5, period: "day"|"week"|"month" }],
 //     maxConcurrent: 10,
@@ -69,6 +70,20 @@ export function normalizePolicy(raw) {
       blockedCombos.push(combo);
     }
     if (blockedCombos.length > 0) policy.blockedCombos = blockedCombos;
+  }
+
+  if (Array.isArray(raw.blockedProviders)) {
+    const seen = new Set();
+    const blockedProviders = [];
+    for (const value of raw.blockedProviders) {
+      if (typeof value !== "string") continue;
+      const provider = value.trim();
+      const key = provider.toLowerCase();
+      if (!provider || seen.has(key)) continue;
+      seen.add(key);
+      blockedProviders.push(provider);
+    }
+    if (blockedProviders.length > 0) policy.blockedProviders = blockedProviders;
   }
 
   if (Array.isArray(raw.budgets) && raw.budgets.length > 0) {
@@ -280,12 +295,33 @@ export function resetKeyPolicyState(apiKeyValue) {
  * at entry defers authorization until the actual provider is resolved. Async
  * guards below resolve aliases before calling this synchronous helper.
  *
- * Every applicable entry must be positive: an explicit zero (including a
- * clamped negative) denies even if another period/scope has a positive limit.
- * This keeps wildcard caps applicable to every provider, including zero caps.
+ * blockedProviders denies immediately in both access modes, before allowlist or
+ * spend checks. Patterns are case-insensitive; only "*" is a wildcard. Unlisted
+ * providers keep their providerAccess semantics.
+ *
+ * In allowlist mode every applicable entry must be positive: an explicit zero
+ * (including a clamped negative) denies even if another period/scope has a
+ * positive limit. This keeps wildcard caps applicable to every provider.
  */
+function matchesProviderPattern(provider, pattern) {
+  const source = pattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${source}$`, "i").test(provider);
+}
+
 export function checkProviderAccess(policy, provider) {
-  if (policy?.providerAccess !== "allowlist" || !provider) return { ok: true };
+  if (!provider) return { ok: true };
+  if (policy?.blockedProviders?.some((pattern) => matchesProviderPattern(provider, pattern))) {
+    return {
+      ok: false,
+      status: 403,
+      code: "provider_blocked",
+      message: `API key policy blocks provider "${provider}"`,
+    };
+  }
+  if (policy?.providerAccess !== "allowlist") return { ok: true };
   const budgets = policy.budgets || [];
   const matching = budgets.filter((budget) => budget.provider === provider || budget.provider === "*");
   if (matching.length > 0 && matching.every((budget) => budget.limitUsd > 0)) return { ok: true };
