@@ -113,6 +113,7 @@ describe("key policy dashboard/API/SQLite round-trip", () => {
     const raw = {
       providerAccess: "allowlist",
       blockedCombos: ["GPT-Pro-*", "private"],
+      blockedProviders: ["XAI", "*-backup"],
       budgets: [
         { provider: "*", limitUsd: 40, period: "week" },
         { provider: "codex", limitUsd: 0, period: "day" },
@@ -144,7 +145,7 @@ describe("key policy dashboard/API/SQLite round-trip", () => {
 
   it("preserves access and zero rules when saving a concurrency edit, and on unrelated key updates", async () => {
     const created = await create({
-      providerAccess: "allowlist", blockedCombos: ["GPT-Pro-*"],
+      providerAccess: "allowlist", blockedCombos: ["GPT-Pro-*"], blockedProviders: ["xai"],
       budgets: [{ provider: "codex", limitUsd: 0, period: "week" }],
       maxConcurrent: 2, breaker: { mode: "period", durationMinutes: 30 },
     });
@@ -159,8 +160,8 @@ describe("key policy dashboard/API/SQLite round-trip", () => {
   });
 
   it("merges selected fields with each current policy rather than a stale dashboard copy", async () => {
-    const a = await create({ providerAccess: "allowlist", blockedCombos: ["private-*"], budgets: [{ provider: "codex", limitUsd: 0, period: "day" }] });
-    const b = await create({ budgets: [{ provider: "*", limitUsd: 20, period: "month" }], blockedCombos: ["other"] });
+    const a = await create({ providerAccess: "allowlist", blockedCombos: ["private-*"], blockedProviders: ["xai"], budgets: [{ provider: "codex", limitUsd: 0, period: "day" }] });
+    const b = await create({ budgets: [{ provider: "*", limitUsd: 20, period: "month" }], blockedCombos: ["other"], blockedProviders: ["*-backup"] });
     // A later write after the dashboard loaded must also survive the bulk edit.
     await db.updateApiKey(a.id, { policy: { ...a.policy, blockedCombos: ["new-block"] } });
     const before = await Promise.all([read(a.id), read(b.id)]);
@@ -171,8 +172,8 @@ describe("key policy dashboard/API/SQLite round-trip", () => {
   });
 
   it("can clear selected lists/concurrency while retaining an empty deny-all allowlist", async () => {
-    const key = await create({ providerAccess: "allowlist", blockedCombos: ["private"], budgets: [{ provider: "codex", limitUsd: 5, period: "day" }], maxConcurrent: 2 });
-    const patch = policyPatchFromForm(policyToEditorState(null), { budgets: true, blockedCombos: true, maxConcurrent: true });
+    const key = await create({ providerAccess: "allowlist", blockedCombos: ["private"], blockedProviders: ["xai"], budgets: [{ provider: "codex", limitUsd: 5, period: "day" }], maxConcurrent: 2 });
+    const patch = policyPatchFromForm(policyToEditorState(null), { budgets: true, blockedCombos: true, blockedProviders: true, maxConcurrent: true });
     await bulk([key.id], patch);
     expect((await read(key.id)).policy).toEqual({ providerAccess: "allowlist" });
   });

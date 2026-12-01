@@ -255,6 +255,17 @@ describe.each(endpoints)("$name combo policy", (endpoint) => {
       }
     });
 
+    it("blocks the provider explicitly in legacy unlimited mode", async () => {
+      fx.record.policy = { blockedProviders: [provider] };
+      await expectDenied(await endpoint.call(target), "provider_blocked");
+      expect(handleComboChat).not.toHaveBeenCalled();
+    });
+
+    it("blocks a wildcard provider pattern before upstream", async () => {
+      fx.record.policy = { blockedProviders: ["*"] };
+      await expectDenied(await endpoint.call(target), "provider_blocked");
+    });
+
     it.each([undefined, "unlimited"])("preserves legacy %s access with nonpositive budgets", async (providerAccess) => {
       fx.record.policy = { providerAccess, budgets: [budget(provider, 0), budget("*", 0)] };
       const response = await endpoint.call(target);
