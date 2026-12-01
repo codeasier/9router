@@ -280,6 +280,33 @@ describe("chat provider allowlist integration", () => {
     expectNoComboDispatch();
   });
 
+  it("denies a blocked provider in legacy unlimited mode before credentials or chatCore", async () => {
+    fx.record.policy = { blockedProviders: ["openai"] };
+    await expectDenied(await chat(FIRST), "provider_blocked");
+    expectNoComboDispatch();
+  });
+
+  it("keeps other providers callable when one is blocked", async () => {
+    fx.record.policy = { blockedProviders: ["anthropic"] };
+    const response = await chat(FIRST);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`from-${FIRST}`);
+    expect(credentialProviders()).toEqual(["openai"]);
+    expect(upstream.chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back from a blocked provider in a combo to the next allowed member", async () => {
+    fx.combos = [{ name: "Main", models: [FREE, FIRST] }];
+    fx.record.policy = { blockedProviders: ["opencode"] };
+    const response = await chat("Main");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`from-${FIRST}`);
+    expect(handleComboChat).toHaveBeenCalledTimes(1);
+    expect(credentialProviders()).toEqual(["openai"]);
+    expect(triedModels()).toEqual([FIRST]);
+    expect(upstream.systemone).not.toHaveBeenCalled();
+  });
+
   it("falls back from a denied provider without acquiring its credentials or executing its core", async () => {
     fx.combos = [{ name: "Main", models: [FREE, FIRST] }];
     fx.record.access = { restricted: true, allow: ["Main"] };
@@ -326,6 +353,17 @@ describe("smart combo classifier provider authorization", () => {
     expect(refresh.checkAndRefreshToken.mock.calls[0][0]).toBe("openai");
     expect(triedModels()).toEqual([FIRST]);
     expect(handleComboChat.mock.calls.map(([args]) => args.comboName)).toEqual(target === "Smart" ? ["Smart"] : ["SmartOuter", "Smart"]);
+  });
+
+  it("skips a classifier blocked by blockedProviders and executes the allowed main provider", async () => {
+    fx.record.policy = { blockedProviders: ["opencode"] };
+    const response = await chat("Smart");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`from-${FIRST}`);
+    expect(resolveSmartChoice).toHaveBeenCalledTimes(1);
+    expect(upstream.systemone).not.toHaveBeenCalled();
+    expect(credentialProviders()).toEqual(["openai"]);
+    expect(triedModels()).toEqual([FIRST]);
   });
 
   it("executes an authorized classifier and honors its choice (real-service control)", async () => {

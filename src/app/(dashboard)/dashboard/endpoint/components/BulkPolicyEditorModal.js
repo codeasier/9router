@@ -20,6 +20,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
   const [budgets, setBudgets] = useState([]);
   const [providerAccess, setProviderAccess] = useState("unlimited");
   const [blockedCombosText, setBlockedCombosText] = useState("");
+  const [blockedProvidersText, setBlockedProvidersText] = useState("");
   const [fields, setFields] = useState({});
   const [maxConcurrent, setMaxConcurrent] = useState("");
   const [breakerMode, setBreakerMode] = useState("fixed");
@@ -35,6 +36,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
     setBudgets([]);
     setProviderAccess("unlimited");
     setBlockedCombosText("");
+    setBlockedProvidersText("");
     setMaxConcurrent("");
     setBreakerMode("fixed");
     setBreakerMinutes("5");
@@ -58,7 +60,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
     let payload;
     try {
       payload = policyPatchFromForm({
-        budgets, providerAccess, blockedCombosText, maxConcurrent, breakerMode, breakerMinutes,
+        budgets, providerAccess, blockedCombosText, blockedProvidersText, maxConcurrent, breakerMode, breakerMinutes,
       }, fields);
     } catch (e) {
       setError(e.message);
@@ -242,6 +244,11 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
         <PolicyField label="Update blocked combos" enabled={!!fields.blockedCombos} onChange={(checked) => toggleField("blockedCombos", checked)}>
           <p className="text-xs text-text-muted mb-2">One combo name or pattern per line. Matching ignores case; * matches any characters (for example gpt-pro-*). Includes aliases resolving to blocked combos. When checked, an empty list clears combo blocks.</p>
           <textarea aria-label="Blocked combos" value={blockedCombosText} onChange={(e) => setBlockedCombosText(e.target.value)} rows={3} placeholder="gpt-pro-*" className={selectClass + " w-full font-mono"} />
+        </PolicyField>
+
+        <PolicyField label="Update blocked providers" enabled={!!fields.blockedProviders} onChange={(checked) => toggleField("blockedProviders", checked)}>
+          <p className="text-xs text-text-muted mb-2">One provider ID or pattern per line. Matching ignores case; * matches any characters (for example xai or *-backup). Blocked providers return 403 in both access modes. When checked, an empty list clears provider blocks.</p>
+          <textarea aria-label="Blocked providers" value={blockedProvidersText} onChange={(e) => setBlockedProvidersText(e.target.value)} rows={3} placeholder="xai" className={selectClass + " w-full font-mono"} />
         </PolicyField>
 
         {/* Concurrency */}
