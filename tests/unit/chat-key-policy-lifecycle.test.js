@@ -19,7 +19,14 @@ vi.mock("@/sse/services/auth.js", () => ({
   isValidApiKey: async () => mocks.valid,
   getProviderCredentials: vi.fn(), markAccountUnavailable: vi.fn(), clearAccountError: vi.fn(),
 }));
-vi.mock("@/sse/services/model.js", () => ({ getComboModels: mocks.combo, getModelInfo: vi.fn() }));
+vi.mock("@/sse/services/model.js", () => ({
+  getComboModels: mocks.combo,
+  getModelInfo: vi.fn(),
+  resolveComboTarget: async (name) => {
+    const models = await mocks.combo(name);
+    return models ? { name, models } : null;
+  },
+}));
 vi.mock("open-sse/utils/bypassHandler.js", () => ({ handleBypassRequest: mocks.bypass }));
 vi.mock("open-sse/services/combo.js", () => ({
   detectRequiredCapabilities: () => new Set(), handleComboChat: mocks.upstream, handleFusionChat: mocks.upstream,

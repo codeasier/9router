@@ -2,12 +2,13 @@ import {
   getProviderCredentials,
   markAccountUnavailable,
   clearAccountError,
-  extractApiKey,
   isValidApiKey,
 } from "../services/auth.js";
 import { getSettings, getProviderConnectionById } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
-import { getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
+import { extractClientApiKey, getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
+import { checkProviderAccess, getPolicyForApiKey, policyErrorResponse } from "../services/keyPolicy.js";
+import { resolveProviderId } from "@/shared/constants/providers.js";
 import { handleVideoProxyCore, getVideoConfig, sanitizeSecrets } from "open-sse/handlers/videoCore.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
@@ -28,9 +29,10 @@ const DEFAULT_VIDEO_PROVIDER = "xai";
 async function resolveGetProvider(request, connectionId) {
   if (connectionId) {
     const conn = await getProviderConnectionById(connectionId).catch(() => null);
-    if (conn?.provider && getVideoConfig(conn.provider)) return conn.provider;
+    const provider = resolveProviderId(conn?.provider);
+    if (provider && getVideoConfig(provider)) return provider;
   }
-  const queried = new URL(request.url).searchParams.get("provider");
+  const queried = resolveProviderId(new URL(request.url).searchParams.get("provider"));
   if (queried && getVideoConfig(queried)) return queried;
   return DEFAULT_VIDEO_PROVIDER;
 }
@@ -45,7 +47,7 @@ const CREATE_ROTATION_STATUSES = new Set([
 ]);
 
 async function requireValidApiKey(request) {
-  const apiKey = extractApiKey(request);
+  const apiKey = extractClientApiKey(request);
   const settings = await getSettings();
   if (settings.requireApiKey) {
     if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
@@ -119,6 +121,10 @@ export async function handleVideoCreate(request, action) {
   const resolved = await resolveVideoProvider(bodyInfo.parsed);
   if (resolved.error) return resolved.error;
   const { provider, model } = resolved;
+
+  // Video keeps its existing spend/concurrency exemption, including noAuth lanes.
+  const access = checkProviderAccess(await getPolicyForApiKey(extractClientApiKey(request)), provider);
+  if (!access.ok) return policyErrorResponse(access);
 
   // Per-key access control: the routed provider/model must be listed. A body
   // we cannot read a model from (multipart) is denied for restricted keys.
@@ -230,6 +236,10 @@ export async function handleVideoGet(request, requestId) {
 
   const preferredConnectionId = request.headers.get("x-connection-id") || null;
   const provider = await resolveGetProvider(request, preferredConnectionId);
+
+  // Polling still reaches the resolved provider even though it creates no job.
+  const access = checkProviderAccess(await getPolicyForApiKey(extractClientApiKey(request)), provider);
+  if (!access.ok) return policyErrorResponse(access);
 
   const credentials = await getProviderCredentials(provider, null, null, { preferredConnectionId });
   if (!credentials || credentials.allRateLimited) {

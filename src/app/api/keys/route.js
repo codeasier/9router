@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getApiKeys, createApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
+import { normalizePolicy } from "@/sse/services/keyPolicy.js";
 
 export const dynamic = "force-dynamic";
 
@@ -19,21 +20,26 @@ export async function GET() {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { name } = body;
+    const { name, policy } = body;
 
     if (!name) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
     }
+    const normalized = policy === undefined ? undefined : normalizePolicy(policy);
+    if (policy != null && !normalized && (policy?.budgets?.length || policy?.maxConcurrent || policy?.breaker)) {
+      return NextResponse.json({ error: "Invalid policy: no valid budgets/maxConcurrent entries found" }, { status: 400 });
+    }
 
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId);
+    const apiKey = await createApiKey(name, machineId, { policy: normalized });
 
     return NextResponse.json({
       key: apiKey.key,
       name: apiKey.name,
       id: apiKey.id,
       machineId: apiKey.machineId,
+      ...(policy !== undefined ? { policy: apiKey.policy } : {}),
     }, { status: 201 });
   } catch (error) {
     console.log("Error creating key:", error);

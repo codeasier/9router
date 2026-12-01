@@ -32,6 +32,10 @@ vi.mock("@/sse/services/auth.js", () => ({
 vi.mock("@/sse/services/model.js", () => ({
   getComboModels: mocks.getComboModels,
   getModelInfo: mocks.getModelInfo,
+  resolveComboTarget: async (name) => {
+    const models = await mocks.getComboModels(name);
+    return models ? { name, models } : null;
+  },
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({
   getKeyAccessContext: async () => ({}),

@@ -9,7 +9,7 @@ import {
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { getSettings } from "@/lib/localDb";
-import { getModelInfo, getComboModels } from "../services/model.js";
+import { getModelInfo, resolveComboTarget } from "../services/model.js";
 import { getAllowedComboModelIds } from "../services/modelAllowlist.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -30,6 +30,7 @@ import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { withKeyPolicy, checkProviderBudgetResponse } from "../services/keyPolicy.js";
+import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 import { isManagementAuthenticated } from "@/dashboardGuard";
 import {
   createRequestDeadline, isRequestAbortError, finalizeResponseDeadline, cancelResponseBody,
@@ -165,6 +166,8 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
   }
 
   // Provider is unknown at entry; per-provider budgets are checked per attempt.
+  const comboPolicyDenied = await requestDeadline.run(() => checkComboPolicyResponse(apiKey, modelStr));
+  if (comboPolicyDenied) return comboPolicyDenied;
   return withKeyPolicy(apiKey, null, () => requestDeadline.run(async () => {
     // Bypass naming/warmup requests before combo rotation to avoid wasting rotation slots
     const userAgent = request?.headers?.get("user-agent") || "";
@@ -174,17 +177,18 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
     const requiredCapabilities = detectRequiredCapabilities(body);
 
     // Check if model is a combo (has multiple models with fallback)
-    const comboModels = await requestDeadline.run(() => getComboModels(modelStr));
-    if (comboModels) {
+    const combo = await requestDeadline.run(() => resolveComboTarget(modelStr));
+    if (combo?.models?.length) {
+      const { name: comboName, models: comboModels } = combo;
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = settings.comboStrategies || {};
-      const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
+      const comboSpecificStrategy = comboStrategies[comboName]?.fallbackStrategy;
       const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
       const augmentedModels = await requestDeadline.run(() => filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings), comboModels));
       const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
 
       if (comboStrategy === "fusion") {
-        log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
+        log.info("CHAT", `Combo "${comboName}" with ${comboModels.length} models (strategy: fusion)`);
         return await handleFusionChat({
           requestDeadline,
           body,
@@ -198,15 +202,15 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
             return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, null, comboModels.length > 1, attemptDeadline);
           },
           log,
-          comboName: modelStr,
-          judgeModel: comboStrategies[modelStr]?.judgeModel,
-          tuning: comboStrategies[modelStr]?.fusionTuning,
+          comboName,
+          judgeModel: comboStrategies[comboName]?.judgeModel,
+          tuning: comboStrategies[comboName]?.fusionTuning,
         });
       }
 
       const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-      const comboCfg = comboStrategies[modelStr] || {};
-      log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      const comboCfg = comboStrategies[comboName] || {};
+      log.info("CHAT", `Combo "${comboName}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return await handleComboChat({
         requestDeadline,
         body,
@@ -216,7 +220,7 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
           adapterAdded
         ),
         log,
-        comboName: modelStr,
+        comboName,
         comboStrategy,
         comboStickyLimit,
         sessionId,
@@ -224,7 +228,7 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
         sessionSticky: comboCfg.sessionSticky !== false,
         confidenceThreshold: typeof comboCfg.confidenceThreshold === "number" ? comboCfg.confidenceThreshold : 0.8,
         resolveSmartChoice: comboStrategy === "smart"
-          ? (b, m) => resolveSmartChoice({ body: b, models: m, routerModel: comboCfg.routerModel, log, requestDeadline })
+          ? (b, m) => resolveSmartChoice({ body: b, models: m, routerModel: comboCfg.routerModel, apiKey, log, requestDeadline })
           : null,
       });
     }
@@ -258,16 +262,19 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null, modelFallbackAvailable = false, requestDeadline) {
   requestDeadline.throwIfAborted();
+  const comboPolicyDenied = await requestDeadline.run(() => checkComboPolicyResponse(apiKey, modelStr));
+  if (comboPolicyDenied) return comboPolicyDenied;
   const modelInfo = await requestDeadline.run(() => getModelInfo(modelStr));
 
   // If provider is null, this might be a combo name - check and handle
   if (!modelInfo.provider) {
-    const comboModels = await requestDeadline.run(() => getComboModels(modelStr));
-    if (comboModels) {
+    const combo = await requestDeadline.run(() => resolveComboTarget(modelInfo.model || modelStr));
+    if (combo?.models?.length) {
+      const { name: comboName, models: comboModels } = combo;
       const chatSettings = await requestDeadline.run(() => getSettings());
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = chatSettings.comboStrategies || {};
-      const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
+      const comboSpecificStrategy = comboStrategies[comboName]?.fallbackStrategy;
       const comboStrategy = comboSpecificStrategy || chatSettings.comboStrategy || "fallback";
       const requiredCapabilities = detectRequiredCapabilities(body);
       // Nested combo (a combo member that is itself a combo): the access decision
@@ -277,7 +284,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
 
       if (comboStrategy === "fusion") {
-        log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
+        log.info("CHAT", `Combo "${comboName}" with ${comboModels.length} models (strategy: fusion)`);
         return handleFusionChat({
           requestDeadline,
           body,
@@ -291,17 +298,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
             return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, null, comboModels.length > 1, attemptDeadline);
           },
           log,
-          comboName: modelStr,
-          judgeModel: comboStrategies[modelStr]?.judgeModel,
-          tuning: comboStrategies[modelStr]?.fusionTuning,
+          comboName,
+          judgeModel: comboStrategies[comboName]?.judgeModel,
+          tuning: comboStrategies[comboName]?.fusionTuning,
         });
       }
 
       const comboStickyLimit = chatSettings.comboStickyRoundRobinLimit;
-      const comboCfg = comboStrategies[modelStr] || {};
+      const comboCfg = comboStrategies[comboName] || {};
       const nestedSession = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
       const nestedSessionId = nestedSession?.sessionId || null;
-      log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("CHAT", `Combo "${comboName}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return handleComboChat({
         requestDeadline,
         body,
@@ -311,7 +318,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           adapterAdded
         ),
         log,
-        comboName: modelStr,
+        comboName,
         comboStrategy,
         comboStickyLimit,
         sessionId: nestedSessionId,
@@ -323,6 +330,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               body: b,
               models: m,
               routerModel: comboCfg.routerModel,
+              apiKey,
               log,
               requestDeadline,
             })

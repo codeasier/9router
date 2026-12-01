@@ -40,7 +40,13 @@ const coreMocks = vi.hoisted(() => ({
 
 vi.mock("@/sse/services/auth.js", () => authMocks);
 vi.mock("@/lib/localDb", () => settingsMocks);
-vi.mock("@/sse/services/model.js", () => modelMocks);
+vi.mock("@/sse/services/model.js", () => ({
+  ...modelMocks,
+  resolveComboTarget: async (name) => {
+    const models = await modelMocks.getComboModels(name);
+    return models ? { name, models } : null;
+  },
+}));
 vi.mock("@/sse/services/tokenRefresh.js", () => tokenMocks);
 vi.mock("open-sse/services/combo.js", () => comboMocks);
 vi.mock("@/sse/utils/logger.js", () => loggerMocks);

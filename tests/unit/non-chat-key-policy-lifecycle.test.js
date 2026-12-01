@@ -35,6 +35,10 @@ vi.mock("@/lib/localDb", () => ({
 vi.mock("@/sse/services/model.js", () => ({
   getModelInfo: mocks.getModelInfo,
   getComboModels: mocks.getComboModels,
+  resolveComboTarget: async (name) => {
+    const models = await mocks.getComboModels(name);
+    return models ? { name, models } : null;
+  },
 }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({
   checkAndRefreshToken: async (_provider, credentials) => credentials,

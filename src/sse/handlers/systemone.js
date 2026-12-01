@@ -2,12 +2,12 @@ import {
   getProviderCredentials,
   markAccountUnavailable,
   clearAccountError,
-  extractApiKey,
   isValidApiKey,
 } from "../services/auth.js";
 import { getSettings, getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
-import { getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
+import { extractClientApiKey, getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
+import { checkProviderAccess, getPolicyForApiKey, policyErrorResponse } from "../services/keyPolicy.js";
 import { handleSystemoneCore, validateSystemonePayload } from "open-sse/handlers/systemoneCore.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
@@ -37,7 +37,7 @@ export async function handleSystemone(request) {
   log.request("POST", `${url.pathname} | ${modelStr}`);
 
   // Log API key (masked)
-  const apiKey = extractApiKey(request);
+  const apiKey = extractClientApiKey(request);
   if (apiKey) {
     log.debug("AUTH", `API Key: ${log.maskKey(apiKey)}`);
   } else {
@@ -93,6 +93,10 @@ export async function handleSystemone(request) {
   if (payloadError) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, payloadError);
   }
+
+  // Authorize the actual resolved provider without adding spend/concurrency checks.
+  const access = checkProviderAccess(await getPolicyForApiKey(apiKey), provider);
+  if (!access.ok) return policyErrorResponse(access);
 
   // Per-key access control: checked before any credential lookup.
   const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), modelStr, provider, model);

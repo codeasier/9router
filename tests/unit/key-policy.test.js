@@ -37,7 +37,7 @@ describe("normalizePolicy", () => {
     expect(keyPolicy.normalizePolicy({})).toBeNull();
     expect(keyPolicy.normalizePolicy({ budgets: [], maxConcurrent: 0 })).toBeNull();
     expect(keyPolicy.normalizePolicy({ budgets: [{ provider: "", limitUsd: 5 }] })).toBeNull();
-    expect(keyPolicy.normalizePolicy({ budgets: [{ provider: "codex", limitUsd: -1 }] })).toBeNull();
+    expect(keyPolicy.normalizePolicy({ budgets: [{ provider: "codex", limitUsd: "invalid" }] })).toBeNull();
   });
 
   it("normalizes valid budgets, clamps concurrency, defaults breaker", () => {

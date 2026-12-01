@@ -66,16 +66,52 @@ export async function getModelInfo(modelStr) {
     };
   }
 
-  // Check if this is a combo name before resolving as alias
-  // This prevents combo names from being incorrectly routed to providers
-  const combo = await getComboByName(parsed.model);
+  // Share one alias snapshot between combo lookup and ordinary model aliases.
+  let aliases;
+  const loadAliases = async () => (aliases ??= await getModelAliases());
+  const combo = await resolveComboTargetWithAliases(parsed.model, loadAliases);
   if (combo) {
     // Return null provider to signal this should be handled as combo
     // The caller (handleChat) will detect this and handle it as combo
-    return { provider: null, model: parsed.model };
+    return { provider: null, model: combo.name };
   }
 
-  return fallbackToClaudeOAuth(await getModelInfoCore(modelStr, getModelAliases));
+  return fallbackToClaudeOAuth(await getModelInfoCore(modelStr, loadAliases));
+}
+
+/**
+ * Resolve an exact combo name or a chain of bare string aliases to a combo.
+ * Provider/model strings and legacy { provider, model } aliases are not combos.
+ * @returns {Promise<{name: string, models: string[]}|null>}
+ * @throws {Error} With code model_alias_cycle on cycles; never infer an upstream.
+ */
+export async function resolveComboTarget(modelStr) {
+  // Read the alias getter only if needed, preserving combo-only DB mocks.
+  return resolveComboTargetWithAliases(modelStr, () => getModelAliases());
+}
+
+async function resolveComboTargetWithAliases(modelStr, loadAliases) {
+  if (typeof modelStr !== "string" || !modelStr || modelStr.includes("/")) return null;
+
+  const seen = new Set();
+  let target = modelStr;
+  let aliases;
+  while (typeof target === "string" && target && !target.includes("/")) {
+    if (seen.has(target)) {
+      const error = new Error(`Model alias cycle detected for "${modelStr}"`);
+      error.code = "model_alias_cycle";
+      throw error;
+    }
+    seen.add(target);
+
+    // Combo-first at every hop, using the repository's case-sensitive lookup.
+    const combo = await getComboByName(target);
+    if (combo) return { name: combo.name, models: combo.models || [] };
+
+    aliases ??= await loadAliases();
+    target = aliases && Object.hasOwn(aliases, target) ? aliases[target] : null;
+  }
+  return null;
 }
 
 /**
@@ -83,14 +119,8 @@ export async function getModelInfo(modelStr) {
  * @returns {Promise<string[]|null>} Array of models or null if not a combo
  */
 export async function getComboModels(modelStr) {
-  // Only check if it's not in provider/model format
-  if (modelStr.includes("/")) return null;
-
-  const combo = await getComboByName(modelStr);
-  if (combo && combo.models && combo.models.length > 0) {
-    return combo.models;
-  }
-  return null;
+  const combo = await resolveComboTarget(modelStr);
+  return combo?.models?.length > 0 ? combo.models : null;
 }
 
 // A bare `claude-*` id infers provider "anthropic" (API key). When no anthropic
