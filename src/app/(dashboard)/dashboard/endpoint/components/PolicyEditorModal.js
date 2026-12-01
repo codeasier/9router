@@ -10,8 +10,8 @@ import {
   UTC_WINDOW_RULE,
   buildSpendHierarchy,
   formatPeriodWindow,
-  policyToFormState,
 } from "../budgetWindow.js";
+import { policyToEditorState, policyFromEditorState } from "./policyForm.js";
 
 const PROVIDER_OPTIONS = Object.values(AI_PROVIDERS)
   .filter((p) => !p.hidden)
@@ -19,14 +19,14 @@ const PROVIDER_OPTIONS = Object.values(AI_PROVIDERS)
   .sort((a, b) => a.name.localeCompare(b.name));
 
 /**
- * Per-key policy editor: provider budgets (period + USD limit), concurrency
- * cap, and breaker recovery strategy. Saves via PUT /api/keys/[id] { policy }.
- *
- * policy shape: { budgets: [{provider, limitUsd, period}], maxConcurrent, breaker: {mode, durationMinutes} }
+ * Per-key access, budgets, concurrency and breaker editor.
+ * Saves via PUT /api/keys/[id] { policy }.
  */
 export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSaved, onReset }) {
-  const initialForm = policyToFormState(apiKeyRecord?.policy);
+  const initialForm = policyToEditorState(apiKeyRecord?.policy);
   const [budgets, setBudgets] = useState(initialForm.budgets);
+  const [providerAccess, setProviderAccess] = useState(initialForm.providerAccess);
+  const [blockedCombosText, setBlockedCombosText] = useState(initialForm.blockedCombosText);
   const [maxConcurrent, setMaxConcurrent] = useState(initialForm.maxConcurrent);
   const [breakerMode, setBreakerMode] = useState(initialForm.breakerMode);
   const [breakerMinutes, setBreakerMinutes] = useState(initialForm.breakerMinutes);
@@ -42,8 +42,10 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
   // Modal stays mounted on the endpoint page; re-hydrate when opened or the key changes.
   useEffect(() => {
     if (!isOpen) return;
-    const form = policyToFormState(policySnapshot ? JSON.parse(policySnapshot) : null);
+    const form = policyToEditorState(policySnapshot ? JSON.parse(policySnapshot) : null);
     setBudgets(form.budgets);
+    setProviderAccess(form.providerAccess);
+    setBlockedCombosText(form.blockedCombosText);
     setMaxConcurrent(form.maxConcurrent);
     setBreakerMode(form.breakerMode);
     setBreakerMinutes(form.breakerMinutes);
@@ -125,28 +127,15 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
 
   const handleSave = async () => {
     setError(null);
-    const cleanBudgets = budgets
-      .map((b) => ({
-        provider: b.provider.trim() || "*",
-        limitUsd: Number(b.limitUsd),
-        period: b.period,
-      }))
-      .filter((b) => Number.isFinite(b.limitUsd) && b.limitUsd > 0);
-
-    const mc = Number(maxConcurrent);
-    const hasMc = maxConcurrent.trim() !== "" && Number.isFinite(mc) && mc >= 1;
-
-    const policy = {};
-    if (cleanBudgets.length > 0) policy.budgets = cleanBudgets;
-    if (hasMc) policy.maxConcurrent = Math.floor(mc);
-    if (cleanBudgets.length > 0 || hasMc) {
-      policy.breaker = {
-        mode: breakerMode === "period" ? "period" : "fixed",
-        durationMinutes: Math.max(0.5, Number(breakerMinutes) || 5),
-      };
+    let payload;
+    try {
+      payload = policyFromEditorState({
+        budgets, providerAccess, blockedCombosText, maxConcurrent, breakerMode, breakerMinutes,
+      });
+    } catch (e) {
+      setError(e.message);
+      return;
     }
-
-    const payload = Object.keys(policy).length > 0 ? policy : null;
 
     setSaving(true);
     try {
@@ -242,6 +231,19 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
           </div>
         )}
 
+        <div>
+          <label htmlFor="policy-provider-access" className="block text-sm font-medium mb-1">Provider Access</label>
+          <select id="policy-provider-access" value={providerAccess} onChange={(e) => setProviderAccess(e.target.value)} className={selectClass + " w-full mb-2"}>
+            <option value="unlimited">Unlimited (legacy behavior)</option>
+            <option value="allowlist">Allowlist (positive budgets required)</option>
+          </select>
+          <p className="text-xs text-text-muted">
+            {providerAccess === "allowlist"
+              ? "Only providers with a positive matching budget are allowed. Missing or $0 budgets deny access, including free models. An empty allowlist denies all providers."
+              : "Providers without budgets are allowed. Positive budgets still cap spend; $0 budgets are retained but ignored in this mode."}
+          </p>
+        </div>
+
         {/* Budgets */}
         <div>
           <div className="flex items-center justify-between mb-2">
@@ -249,8 +251,9 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
             <Button size="sm" icon="add" onClick={addBudget}>Add</Button>
           </div>
           <p className="text-xs text-text-muted mb-2">{translate(UTC_WINDOW_RULE)}</p>
+          <p className="text-xs text-text-muted mb-2">In allowlist mode, a provider&apos;s $0 budget denies it even with a positive * budget. A $0 * budget denies all providers. Negative amounts save as $0.</p>
           {budgets.length === 0 && (
-            <p className="text-xs text-text-muted">No budgets — unlimited spend. Example: provider "codex", $5 per day.</p>
+            <p className="text-xs text-text-muted">{providerAccess === "allowlist" ? "No budgets — all providers denied. You can save this deny-all policy." : "No budgets — unlimited spend. Example: provider codex, $5 per day."}</p>
           )}
           {budgets.map((b, i) => (
             <div key={i} className="grid grid-cols-[minmax(180px,1fr)_110px_130px_36px] gap-2 items-center mb-2">
@@ -260,6 +263,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
                   <div className="flex items-center gap-2 min-w-0">
                     <select
                       value={known ? (b.provider || "*") : "custom"}
+                      aria-label={`Budget ${i + 1} provider`}
                       onChange={(e) => updateBudget(i, "provider", e.target.value === "custom" ? "" : e.target.value)}
                       className={selectClass + " flex-1 min-w-0"}
                     >
@@ -282,6 +286,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
               })()}
               <Input
                 value={b.limitUsd}
+                aria-label={`Budget ${i + 1} USD limit`}
                 onChange={(e) => updateBudget(i, "limitUsd", e.target.value)}
                 placeholder="$"
                 type="number"
@@ -291,6 +296,7 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
               />
               <select
                 value={b.period}
+                aria-label={`Budget ${i + 1} period`}
                 onChange={(e) => updateBudget(i, "period", e.target.value)}
                 className={selectClass + " w-full"}
               >
@@ -332,6 +338,12 @@ export default function PolicyEditorModal({ isOpen, apiKeyRecord, onClose, onSav
               </div>
             )}
           </div>
+        </div>
+
+        <div>
+          <label htmlFor="policy-blocked-combos" className="block text-sm font-medium mb-1">Blocked Combos</label>
+          <p className="text-xs text-text-muted mb-2">One combo name or pattern per line. Matching ignores case; * matches any characters. Example: gpt-pro-*. Aliases resolving to a blocked combo are also denied before its members run.</p>
+          <textarea id="policy-blocked-combos" value={blockedCombosText} onChange={(e) => setBlockedCombosText(e.target.value)} rows={3} placeholder="gpt-pro-*" className={selectClass + " w-full font-mono"} />
         </div>
 
         {/* Concurrency — independent from budget/breaker, placed after */}
@@ -378,7 +390,7 @@ function budgetProviderLabel(provider) {
 }
 
 function BudgetProgress({ spentUsd, limitUsd }) {
-  const pct = Math.min(100, (spentUsd / limitUsd) * 100);
+  const pct = limitUsd > 0 ? Math.min(100, (spentUsd / limitUsd) * 100) : 100;
   const over = spentUsd >= limitUsd;
   return (
     <div className="h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
@@ -415,7 +427,7 @@ function SpendHierarchy({ status }) {
             {hasChildren && (
               <div className="ml-1 pl-3 border-l border-border/70 flex flex-col gap-1.5">
                 {row.rules.map((b, i) => {
-                  const pct = Math.min(100, (b.spentUsd / b.limitUsd) * 100);
+                  const pct = b.limitUsd > 0 ? Math.min(100, (b.spentUsd / b.limitUsd) * 100) : 100;
                   const over = b.spentUsd >= b.limitUsd;
                   return (
                     <div key={`${b.provider}-${b.period}-${i}`} className="flex flex-col gap-1">

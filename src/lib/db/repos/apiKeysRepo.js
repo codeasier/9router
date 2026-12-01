@@ -57,7 +57,7 @@ export async function getApiKeyByKey(key) {
   return rowToKey(row);
 }
 
-export async function createApiKey(name, machineId, limits = {}) {
+export async function createApiKey(name, machineId, { policy = null, ...limits } = {}) {
   if (!machineId) throw new Error("machineId is required");
   const db = await getAdapter();
   const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
@@ -69,16 +69,20 @@ export async function createApiKey(name, machineId, limits = {}) {
     key: result.key,
     machineId,
     isActive: true,
+    policy,
     createdAt: new Date().toISOString(),
     access: { restricted: false, allow: [] },
     limit: limits.limit || null,
     expiresAt: limits.expiresAt || null,
   };
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
+  // Persist creation-time restrictions in the same statement as the active
+  // key, so a failed policy write cannot leave an unrestricted key behind.
+  const policyJson = policy != null ? JSON.stringify(policy) : null;
   db.run(
-    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, note, limitType, limitValue, limitReset, expiresAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, note, limitType, limitValue, limitReset, expiresAt, policy) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow, apiKey.note,
-      ...limitToColumns(apiKey.limit), apiKey.expiresAt]
+      ...limitToColumns(apiKey.limit), apiKey.expiresAt, policyJson]
   );
   return apiKey;
 }

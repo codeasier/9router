@@ -6,7 +6,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
-import { getModelInfo, getComboModels } from "../services/model.js";
+import { getModelInfo, resolveComboTarget } from "../services/model.js";
 import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import { handleImageGenerationCore } from "open-sse/handlers/imageGenerationCore.js";
 import { getImageAdapter } from "open-sse/handlers/imageProviders/index.js";
@@ -16,7 +16,8 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
-import { withKeyPolicy } from "../services/keyPolicy.js";
+import { withKeyPolicy, getPolicyForApiKey, checkProviderAccess, policyErrorResponse } from "../services/keyPolicy.js";
+import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 
 // Providers that don't require credentials (noAuth)
 const NO_AUTH_PROVIDERS = new Set(["sdwebui", "comfyui", "veoaifree-web"]);
@@ -67,28 +68,32 @@ export async function handleImageGeneration(request) {
     if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
   }
 
-  // Image generation is exempt from budgets and breakers; concurrency still applies.
+  // Images skip spend/breakers; provider authorization and concurrency still apply.
   return withKeyPolicy(apiKey, null, async () => {
     if (!modelStr) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
     if (!body.prompt) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: prompt");
+
+    const comboPolicyDenied = await checkComboPolicyResponse(apiKey, modelStr);
+    if (comboPolicyDenied) return comboPolicyDenied;
 
     // Per-key access control: requested target, before combo expansion.
     const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
     if (keyAccessDenied) return keyAccessDenied;
 
     // Combo expansion: model may be a combo name → run fallback/round-robin across models
-    const comboModels = await getComboModels(modelStr);
-    if (comboModels) {
+    const combo = await resolveComboTarget(modelStr);
+    if (combo?.models?.length) {
+      const { name: comboName, models: comboModels } = combo;
       const comboStrategies = settings.comboStrategies || {};
-      const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
+      const comboStrategy = comboStrategies[comboName]?.fallbackStrategy || settings.comboStrategy || "fallback";
       const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-      log.info("IMAGE", `Combo "${modelStr}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("IMAGE", `Combo "${comboName}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return await handleComboChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname }),
         log,
-        comboName: modelStr,
+        comboName,
         comboStrategy,
         comboStickyLimit,
       });
@@ -117,6 +122,9 @@ export async function handleSingleModelImage(body, modelStr, { wantsStream, bina
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
   const { provider, model } = modelInfo;
+
+  const access = checkProviderAccess(await getPolicyForApiKey(apiKey), provider);
+  if (!access.ok) return policyErrorResponse(access);
 
   // noAuth providers — no credential needed
   if (NO_AUTH_PROVIDERS.has(provider)) {

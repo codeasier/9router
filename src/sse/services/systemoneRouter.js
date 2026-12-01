@@ -2,6 +2,7 @@ import { isRequestAbortError, cancelResponseBody } from "open-sse/utils/requestD
 import { getModelInfo } from "../services/model.js";
 import { getProviderCredentials } from "../services/auth.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
+import { checkProviderAccess, getPolicyForApiKey } from "./keyPolicy.js";
 import { handleSystemoneCore } from "open-sse/handlers/systemoneCore.js";
 import {
   DEFAULT_SYSTEMONE_ROUTER_MODEL,
@@ -16,13 +17,14 @@ import {
  * Resolves the configured router model's provider and credentials, sends the choice
  * query with a short timeout, and returns the parsed routing decision.
  *
- * Never throws: on missing credentials, timeout, or upstream failure, returns null
+ * On provider denial, missing credentials, timeout, or upstream failure, returns null
  * so combo dispatch fails open to standard model ordering.
  *
  * @param {object} opts
  * @param {object} opts.body - Client request body
  * @param {string[]} opts.models - Combo model candidate array
  * @param {string} [opts.routerModel] - System One router model (defaults to oc/jev-1.13-free)
+ * @param {string|null} [opts.apiKey] - Client key, including for nested smart combos
  * @param {object} [opts.log] - Logger
  * @param {number} [opts.timeoutMs=DEFAULT_SYSTEMONE_TIMEOUT_MS] - Hard ceiling for router evaluation
  * @returns {Promise<{ choice: string, confidence: number|null, probabilities: Record<string, number>|null } | null>}
@@ -31,6 +33,7 @@ export async function resolveSmartChoice({
   body,
   models,
   routerModel = DEFAULT_SYSTEMONE_ROUTER_MODEL,
+  apiKey = null,
   log,
   timeoutMs = DEFAULT_SYSTEMONE_TIMEOUT_MS,
   requestDeadline = null,
@@ -60,6 +63,15 @@ export async function resolveSmartChoice({
     }
 
     const { provider, model } = modelInfo;
+    // The classifier is a real provider attempt, even on a noAuth/free lane.
+    // It retains its spend/concurrency exemption; denial only skips classification.
+    const policy = await run(() => getPolicyForApiKey(apiKey));
+    const access = checkProviderAccess(policy, provider);
+    if (!access.ok) {
+      log?.warn?.("COMBO", `smart-router: ${access.message}; using standard model ordering`);
+      return null;
+    }
+
     const credentials = await run(() => getProviderCredentials(provider, new Set(), model));
     if (!credentials || credentials.allRateLimited) {
       log?.warn?.("COMBO", `smart-router: no credentials available for router provider "${provider}"`);

@@ -53,6 +53,7 @@ docs/*
 !docs/ARCHITECTURE.md
 !docs/KEY_CONCURRENCY_RESET.md
 !docs/CODEX_RESPONSES.md
+!docs/key-policy.md
 test/*
 open-sse/test/*
 RM.vn.md

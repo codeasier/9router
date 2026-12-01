@@ -3,7 +3,7 @@ import {
   getProviderCredentials, markAccountUnavailable, clearAccountError,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
-import { getModelInfo, getComboModels } from "../services/model.js";
+import { getModelInfo, resolveComboTarget } from "../services/model.js";
 import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import { handleTtsCore } from "open-sse/handlers/ttsCore.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
@@ -12,6 +12,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
 import { withKeyPolicy, checkProviderBudgetResponse } from "../services/keyPolicy.js";
+import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 
 // Derived from providers.js: any TTS provider not noAuth requires stored credentials
 const CREDENTIALED_PROVIDERS = new Set(
@@ -48,23 +49,27 @@ export async function handleTts(request) {
     if (!modelStr) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
     if (!body.input) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: input");
 
+    const comboPolicyDenied = await checkComboPolicyResponse(apiKey, modelStr);
+    if (comboPolicyDenied) return comboPolicyDenied;
+
     // Per-key access control: requested target, before combo expansion.
     const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
     if (keyAccessDenied) return keyAccessDenied;
 
     // Combo expansion: model may be a combo name → run fallback/round-robin across models
-    const comboModels = await getComboModels(modelStr);
-    if (comboModels) {
+    const combo = await resolveComboTarget(modelStr);
+    if (combo?.models?.length) {
+      const { name: comboName, models: comboModels } = combo;
       const comboStrategies = settings.comboStrategies || {};
-      const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
+      const comboStrategy = comboStrategies[comboName]?.fallbackStrategy || settings.comboStrategy || "fallback";
       const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-      log.info("TTS", `Combo "${modelStr}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("TTS", `Combo "${comboName}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return await handleComboChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, apiKey),
         log,
-        comboName: modelStr,
+        comboName,
         comboStrategy,
         comboStickyLimit,
       });

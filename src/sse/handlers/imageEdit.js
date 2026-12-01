@@ -1,12 +1,13 @@
 import { extractApiKey, isValidApiKey } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
-import { getComboModels } from "../services/model.js";
+import { resolveComboTarget } from "../services/model.js";
 import { errorResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS, IMAGE_EDIT_LIMITS } from "open-sse/config/runtimeConfig.js";
 import { handleComboChat } from "open-sse/services/combo.js";
 import { handleSingleModelImage } from "./imageGeneration.js";
 import * as log from "../utils/logger.js";
 import { withKeyPolicy } from "../services/keyPolicy.js";
+import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 
 function fieldString(value) {
   return typeof value === "string" ? value : null;
@@ -71,7 +72,7 @@ export async function handleImageEdit(request) {
     if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
   }
 
-  // Image edit is exempt from budgets and breakers; concurrency still applies.
+  // Images skip spend/breakers; provider authorization and concurrency still apply.
   return withKeyPolicy(apiKey, null, async () => {
     const contentLength = Number(request.headers.get("content-length"));
     const multipartOverheadBytes = 64 * 1024;
@@ -158,18 +159,22 @@ export async function handleImageEdit(request) {
       return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message || "Invalid image edit parameter");
     }
 
-    const comboModels = await getComboModels(modelStr);
-    if (comboModels) {
+    const comboPolicyDenied = await checkComboPolicyResponse(apiKey, modelStr);
+    if (comboPolicyDenied) return comboPolicyDenied;
+
+    const combo = await resolveComboTarget(modelStr);
+    if (combo?.models?.length) {
+      const { name: comboName, models: comboModels } = combo;
       const comboStrategies = settings.comboStrategies || {};
-      const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
+      const comboStrategy = comboStrategies[comboName]?.fallbackStrategy || settings.comboStrategy || "fallback";
       const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-      log.info("IMAGE", `Combo "${modelStr}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("IMAGE", `Combo "${comboName}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return await handleComboChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, operation: "edit", apiKey }),
         log,
-        comboName: modelStr,
+        comboName,
         comboStrategy,
         comboStickyLimit,
       });

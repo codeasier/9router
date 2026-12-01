@@ -27,6 +27,7 @@ vi.mock("@/lib/localDb", () => ({
 vi.mock("../../src/sse/services/model.js", () => ({
   getModelInfo: async () => ({ provider: "codex", model: "gpt-6-sol-image" }),
   getComboModels: async () => null,
+  resolveComboTarget: async () => null,
 }));
 
 vi.mock("../../open-sse/handlers/imageGenerationCore.js", () => ({

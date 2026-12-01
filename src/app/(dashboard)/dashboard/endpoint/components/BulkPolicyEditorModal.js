@@ -6,6 +6,7 @@ import { Modal, Button, Input } from "@/shared/components";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
 import { translate } from "@/i18n/runtime";
 import { UTC_WINDOW_RULE } from "../budgetWindow.js";
+import { policyPatchFromForm } from "./policyForm.js";
 
 const PROVIDER_OPTIONS = Object.values(AI_PROVIDERS)
   .filter((p) => !p.hidden)
@@ -17,6 +18,9 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
   const selectedKeys = keys?.filter((k) => selectedIds?.has(k.id)) || [];
 
   const [budgets, setBudgets] = useState([]);
+  const [providerAccess, setProviderAccess] = useState("unlimited");
+  const [blockedCombosText, setBlockedCombosText] = useState("");
+  const [fields, setFields] = useState({});
   const [maxConcurrent, setMaxConcurrent] = useState("");
   const [breakerMode, setBreakerMode] = useState("fixed");
   const [breakerMinutes, setBreakerMinutes] = useState("5");
@@ -26,9 +30,11 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
   // Reset form when opening
   useEffect(() => {
     if (!isOpen) return;
-    // Initialize from first selected key if all share same policy, otherwise empty
-    // For simplicity start empty; user defines the policy to apply to all.
+    // Every field is opt-in: selected keys may have different access rules.
+    setFields({});
     setBudgets([]);
+    setProviderAccess("unlimited");
+    setBlockedCombosText("");
     setMaxConcurrent("");
     setBreakerMode("fixed");
     setBreakerMinutes("5");
@@ -40,30 +46,24 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
   };
   const addBudget = () => setBudgets((prev) => [...prev, { provider: "*", limitUsd: "", period: "day" }]);
   const removeBudget = (i) => setBudgets((prev) => prev.filter((_, idx) => idx !== i));
+  const toggleField = (field, checked) => setFields((prev) => ({ ...prev, [field]: checked }));
+  const hasChanges = Object.values(fields).some(Boolean);
 
   const handleSave = async () => {
     setError(null);
-    const cleanBudgets = budgets
-      .map((b) => ({
-        provider: b.provider.trim() || "*",
-        limitUsd: Number(b.limitUsd),
-        period: b.period,
-      }))
-      .filter((b) => Number.isFinite(b.limitUsd) && b.limitUsd > 0);
-
-    const mc = Number(maxConcurrent);
-    const hasMc = maxConcurrent.trim() !== "" && Number.isFinite(mc) && mc >= 1;
-
-    const policy = {};
-    if (cleanBudgets.length > 0) policy.budgets = cleanBudgets;
-    if (hasMc) policy.maxConcurrent = Math.floor(mc);
-    if (cleanBudgets.length > 0 || hasMc) {
-      policy.breaker = {
-        mode: breakerMode === "period" ? "period" : "fixed",
-        durationMinutes: Math.max(0.5, Number(breakerMinutes) || 5),
-      };
+    if (!hasChanges) {
+      setError("Select at least one policy field to update.");
+      return;
     }
-    const payload = Object.keys(policy).length > 0 ? policy : null;
+    let payload;
+    try {
+      payload = policyPatchFromForm({
+        budgets, providerAccess, blockedCombosText, maxConcurrent, breakerMode, breakerMinutes,
+      }, fields);
+    } catch (e) {
+      setError(e.message);
+      return;
+    }
 
     if (!selectedCount) {
       setError("No keys selected");
@@ -75,7 +75,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
       const res = await fetch("/api/keys/bulk/policy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: Array.from(selectedIds), policy: payload }),
+        body: JSON.stringify({ ids: Array.from(selectedIds), policy: payload, merge: true }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -131,19 +131,28 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
               {translate("Applying to")} {selectedCount} {translate("keys")}:
               <span className="font-normal text-text-muted text-xs ml-1">{selectedKeys.map((k) => k.name).join(", ")}</span>
             </p>
-            <p className="text-xs text-text-muted">{translate("This will overwrite the existing policy for all selected keys.")}</p>
+            <p className="text-xs text-text-muted">Only checked fields are updated. Each checked list replaces that list for every selected key; unchecked fields keep their current values.</p>
           </div>
         )}
 
+        <PolicyField label="Update provider access" enabled={!!fields.providerAccess} onChange={(checked) => toggleField("providerAccess", checked)}>
+          <select aria-label="Provider access" value={providerAccess} onChange={(e) => setProviderAccess(e.target.value)} className={selectClass + " w-full mb-2"}>
+            <option value="unlimited">Unlimited (legacy behavior)</option>
+            <option value="allowlist">Allowlist (positive budgets required)</option>
+          </select>
+          <p className="text-xs text-text-muted">Unlimited allows unbudgeted providers and ignores $0 budgets. Allowlist requires positive matching budgets; missing or $0 budgets deny even free models. No budgets means deny all.</p>
+        </PolicyField>
+
         {/* Budgets */}
-        <div>
+        <PolicyField label="Update provider budgets" enabled={!!fields.budgets} onChange={(checked) => toggleField("budgets", checked)}>
           <div className="flex items-center justify-between mb-2">
             <p className="text-sm font-medium">Provider Budgets (USD / period, UTC)</p>
             <Button size="sm" icon="add" onClick={addBudget}>Add</Button>
           </div>
           <p className="text-xs text-text-muted mb-2">{translate(UTC_WINDOW_RULE)}</p>
+          <p className="text-xs text-text-muted mb-2">In allowlist mode, a provider&apos;s $0 budget overrides a positive * budget; a $0 * budget denies all providers. Negative amounts save as $0.</p>
           {budgets.length === 0 && (
-            <p className="text-xs text-text-muted">No budgets — unlimited spend. Example: provider &quot;codex&quot;, $5 per day. Leave empty and save to clear budgets (keep concurrency/breaker if set).</p>
+            <p className="text-xs text-text-muted">When checked, saving an empty list clears budgets. Keys in allowlist mode will deny all providers; keys in unlimited mode will have unlimited spend.</p>
           )}
           {budgets.map((b, i) => (
             <div key={i} className="grid grid-cols-[minmax(180px,1fr)_110px_130px_36px] gap-2 items-center mb-2">
@@ -153,6 +162,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
                   <div className="flex items-center gap-2 min-w-0">
                     <select
                       value={known ? (b.provider || "*") : "custom"}
+                      aria-label={`Budget ${i + 1} provider`}
                       onChange={(e) => updateBudget(i, "provider", e.target.value === "custom" ? "" : e.target.value)}
                       className={selectClass + " flex-1 min-w-0"}
                     >
@@ -175,6 +185,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
               })()}
               <Input
                 value={b.limitUsd}
+                aria-label={`Budget ${i + 1} USD limit`}
                 onChange={(e) => updateBudget(i, "limitUsd", e.target.value)}
                 placeholder="$"
                 type="number"
@@ -184,6 +195,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
               />
               <select
                 value={b.period}
+                aria-label={`Budget ${i + 1} period`}
                 onChange={(e) => updateBudget(i, "period", e.target.value)}
                 className={selectClass + " w-full"}
               >
@@ -200,12 +212,12 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
               </button>
             </div>
           ))}
-        </div>
+        </PolicyField>
 
         {/* Breaker */}
-        <div>
+        <PolicyField label="Update circuit breaker recovery" enabled={!!fields.breaker} onChange={(checked) => toggleField("breaker", checked)}>
           <p className="text-sm font-medium mb-1">Circuit Breaker Recovery</p>
-          <p className="text-xs text-text-muted mb-2">Applied when a budget is exceeded. Only saved if budgets or concurrency are set.</p>
+          <p className="text-xs text-text-muted mb-2">Applied when a budget is exceeded. Access denials are not lifted by a cooldown or reset.</p>
           <div className="flex flex-wrap items-center gap-3">
             <select value={breakerMode} onChange={(e) => setBreakerMode(e.target.value)} className={selectClass + " min-w-[280px] flex-1 max-w-[360px]"}>
               <option value="fixed">{translate("Fixed duration (re-check after cooldown)")}</option>
@@ -225,12 +237,17 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
               </div>
             )}
           </div>
-        </div>
+        </PolicyField>
+
+        <PolicyField label="Update blocked combos" enabled={!!fields.blockedCombos} onChange={(checked) => toggleField("blockedCombos", checked)}>
+          <p className="text-xs text-text-muted mb-2">One combo name or pattern per line. Matching ignores case; * matches any characters (for example gpt-pro-*). Includes aliases resolving to blocked combos. When checked, an empty list clears combo blocks.</p>
+          <textarea aria-label="Blocked combos" value={blockedCombosText} onChange={(e) => setBlockedCombosText(e.target.value)} rows={3} placeholder="gpt-pro-*" className={selectClass + " w-full font-mono"} />
+        </PolicyField>
 
         {/* Concurrency */}
-        <div className="pt-3 border-t border-border/50">
+        <PolicyField label="Update max concurrent requests" enabled={!!fields.maxConcurrent} onChange={(checked) => toggleField("maxConcurrent", checked)}>
           <p className="text-sm font-medium mb-1">Max Concurrent Requests</p>
-          <p className="text-xs text-text-muted mb-2">Fast-fail with 429 when this key has more requests in flight.</p>
+          <p className="text-xs text-text-muted mb-2">Fast-fail with 429 when this key has more requests in flight. When checked, blank removes the concurrency limit.</p>
           <Input
             value={maxConcurrent}
             onChange={(e) => setMaxConcurrent(e.target.value)}
@@ -239,7 +256,7 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
             min="1"
             className="w-32"
           />
-        </div>
+        </PolicyField>
 
         {error && <p className="text-sm text-red-500">{error}</p>}
 
@@ -249,13 +266,34 @@ export default function BulkPolicyEditorModal({ isOpen, selectedIds, keys, onClo
           </Button>
           <div className="flex gap-2">
             <Button variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button onClick={handleSave} disabled={saving}>{saving ? translate("Saving…") : translate("Apply to selected")}</Button>
+            <Button onClick={handleSave} disabled={saving || !hasChanges}>{saving ? translate("Saving…") : translate("Apply to selected")}</Button>
           </div>
         </div>
       </div>
     </Modal>
   );
 }
+
+function PolicyField({ label, enabled, onChange, children }) {
+  return (
+    <fieldset disabled={!enabled} className="min-w-0 border-t border-border/50 pt-2">
+      <legend className="pr-2">
+        <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+          <input type="checkbox" checked={enabled} onChange={(e) => onChange(e.target.checked)} className="accent-primary" />
+          {label}
+        </label>
+      </legend>
+      <div className={enabled ? "" : "opacity-50"}>{children}</div>
+    </fieldset>
+  );
+}
+
+PolicyField.propTypes = {
+  label: PropTypes.string.isRequired,
+  enabled: PropTypes.bool.isRequired,
+  onChange: PropTypes.func.isRequired,
+  children: PropTypes.node,
+};
 
 BulkPolicyEditorModal.propTypes = {
   isOpen: PropTypes.bool.isRequired,

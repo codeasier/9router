@@ -35,6 +35,10 @@ vi.mock("@/sse/services/auth.js", () => ({
 }));
 vi.mock("@/sse/services/model.js", () => ({
   getComboModels: mocks.combo,
+  resolveComboTarget: async (name) => {
+    const models = await mocks.combo(name);
+    return models ? { name, models } : null;
+  },
   getModelInfo: async (model) => ({ provider: "codex", model }),
 }));
 vi.mock("open-sse/utils/bypassHandler.js", () => ({ handleBypassRequest: mocks.bypass }));

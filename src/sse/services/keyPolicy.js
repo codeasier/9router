@@ -1,9 +1,11 @@
-// Per-API-key policy engine: provider budgets (period-scoped spend caps),
+// Per-API-key policy engine: provider authorization, budgets (period-scoped spend caps),
 // concurrency limits (fast-fail 429), and circuit breaker with configurable
 // recovery (fixed duration or until-period-end).
 //
 // Policy shape (stored as JSON in apiKeys.policy):
 //   {
+//     providerAccess: "unlimited"|"allowlist",  // default: unlimited (legacy behavior)
+//     blockedCombos: ["combo-name"],
 //     budgets: [{ provider: "codex"|"*" , limitUsd: 5, period: "day"|"week"|"month" }],
 //     maxConcurrent: 10,
 //     breaker: { mode: "fixed"|"period", durationMinutes: 5 }   // recovery strategy
@@ -48,8 +50,26 @@ function pruneExpiredReservations(now) {
 // ─── Policy parsing / normalization ──────────────────────────────────────
 // Returns a normalized policy object or null (no policy / invalid → no limits).
 export function normalizePolicy(raw) {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const policy = {};
+
+  if (raw.providerAccess === "allowlist" || raw.providerAccess === "unlimited") {
+    policy.providerAccess = raw.providerAccess;
+  }
+
+  if (Array.isArray(raw.blockedCombos)) {
+    const seen = new Set();
+    const blockedCombos = [];
+    for (const value of raw.blockedCombos) {
+      if (typeof value !== "string") continue;
+      const combo = value.trim();
+      const key = combo.toLowerCase();
+      if (!combo || seen.has(key)) continue;
+      seen.add(key);
+      blockedCombos.push(combo);
+    }
+    if (blockedCombos.length > 0) policy.blockedCombos = blockedCombos;
+  }
 
   if (Array.isArray(raw.budgets) && raw.budgets.length > 0) {
     const budgets = [];
@@ -58,8 +78,10 @@ export function normalizePolicy(raw) {
       const provider = typeof b.provider === "string" && b.provider.trim() ? b.provider.trim() : null;
       const limitUsd = Number(b.limitUsd);
       const period = b.period === "week" || b.period === "month" ? b.period : "day";
-      if (!provider || !Number.isFinite(limitUsd) || limitUsd <= 0) continue;
-      budgets.push({ provider, limitUsd, period });
+      if (!provider || !Number.isFinite(limitUsd)) continue;
+      // Keep explicit denials for allowlist authorization; legacy spend checks
+      // still ignore nonpositive limits. Negative limits normalize to zero.
+      budgets.push({ provider, limitUsd: Math.max(0, limitUsd), period });
     }
     if (budgets.length > 0) policy.budgets = budgets;
   }
@@ -77,7 +99,7 @@ export function normalizePolicy(raw) {
     policy.breaker = { mode, durationMinutes };
   }
 
-  return Object.keys(policy).length > 0 ? policy : null;
+  return Object.keys(policy).length > 0 ? { providerAccess: "unlimited", ...policy } : null;
 }
 
 // ─── Period window (UTC) ─────────────────────────────────────────────────
@@ -254,12 +276,43 @@ export function resetKeyPolicyState(apiKeyValue) {
 // ─── Checks ──────────────────────────────────────────────────────────────
 
 /**
- * Check provider budget for a key. Returns { ok: true } or
- * { ok: false, status: 429, retryAfterMs, message }.
- * When provider is null (unknown at check time), only "*" budgets are checked.
+ * Authorize a resolved provider ID independently of spend/pricing. Null/unknown
+ * at entry defers authorization until the actual provider is resolved. Async
+ * guards below resolve aliases before calling this synchronous helper.
+ *
+ * Every applicable entry must be positive: an explicit zero (including a
+ * clamped negative) denies even if another period/scope has a positive limit.
+ * This keeps wildcard caps applicable to every provider, including zero caps.
+ */
+export function checkProviderAccess(policy, provider) {
+  if (policy?.providerAccess !== "allowlist" || !provider) return { ok: true };
+  const budgets = policy.budgets || [];
+  const matching = budgets.filter((budget) => budget.provider === provider || budget.provider === "*");
+  if (matching.length > 0 && matching.every((budget) => budget.limitUsd > 0)) return { ok: true };
+  return {
+    ok: false,
+    status: 403,
+    code: "provider_not_allowed",
+    message: `API key policy does not allow provider "${provider}"`,
+  };
+}
+
+/**
+ * Check provider authorization and budget for a key. Returns { ok: true }, a
+ * 403 provider_not_allowed rejection, or { ok: false, status: 429, retryAfterMs,
+ * message }. Provider must be a resolved ID; null defers authorization and
+ * checks only "*" spend budgets.
  */
 export async function checkBudget(apiKeyValue, policy, provider, now = Date.now(), pendingCostUsd = 0) {
-  const budgets = policy?.budgets;
+  const access = checkProviderAccess(policy, provider);
+  if (!access.ok) return access;
+  return checkBudgetSpend(apiKeyValue, policy, provider, now, pendingCostUsd);
+}
+
+// Spend-only checks, also used after authorization against the full policy at
+// per-attempt guards (which skip the wildcard spend already checked at entry).
+async function checkBudgetSpend(apiKeyValue, policy, provider, now = Date.now(), pendingCostUsd = 0) {
+  const budgets = policy?.budgets?.filter((budget) => budget.limitUsd > 0);
   if (!budgets || budgets.length === 0) return { ok: true };
 
   // Whole-key breaker (covers all providers)
@@ -368,18 +421,20 @@ export function resetKeyConcurrency(apiKeyValue) {
 }
 
 // ─── Response helpers ────────────────────────────────────────────────────
-export function policyErrorResponse({ status, message, retryAfterMs }) {
+export function policyErrorResponse({ status, message, retryAfterMs, code }) {
   const headers = {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
-    "Retry-After": String(Math.max(1, Math.ceil((retryAfterMs || 1000) / 1000))),
   };
+  if (status === 429) {
+    headers["Retry-After"] = String(Math.max(1, Math.ceil((retryAfterMs || 1000) / 1000)));
+  }
   return new Response(
     JSON.stringify({
       error: {
         message,
         type: status === 429 ? "rate_limit_error" : "invalid_request_error",
-        code: status === 429 ? "rate_limit_exceeded" : "policy_violation",
+        code: code ?? (status === 429 ? "rate_limit_exceeded" : "policy_violation"),
       },
     }),
     { status, headers }
@@ -535,12 +590,12 @@ async function resolveProvider(provider) {
 }
 
 /**
- * Entry-point guard: whole-key breaker + matching budgets + concurrency slot.
- * `provider` may be null when unknown at entry (combo etc.) — then only
- * "*" budgets and the whole-key breaker apply.
+ * Entry-point guard: provider access + whole-key breaker + matching budgets +
+ * concurrency slot. `provider` may be null when unknown at entry (combo etc.)
+ * — then authorization is deferred; "*" budgets and the whole-key breaker apply.
  *
  * `skipBudget: true` skips breaker and spend checks (image generation/edit)
- * but still applies maxConcurrent.
+ * but still applies provider authorization and maxConcurrent.
  *
  * Returns { ok: false, response } to reject, or
  * { ok: true, policy, release(), wrap(response) }. Callers must release on
@@ -552,12 +607,12 @@ export async function enforceKeyPolicy(apiKeyValue, provider = null, { skipBudge
   const policy = await getPolicyForApiKey(apiKeyValue);
   if (!policy) return unrestricted;
 
-  if (!skipBudget) {
-    const providerId = await resolveProvider(provider);
-    const budgetResult = await checkBudget(apiKeyValue, policy, providerId);
-    if (!budgetResult.ok) {
-      return { ok: false, response: policyErrorResponse(budgetResult), policy };
-    }
+  const providerId = await resolveProvider(provider);
+  const budgetResult = skipBudget
+    ? checkProviderAccess(policy, providerId)
+    : await checkBudget(apiKeyValue, policy, providerId);
+  if (!budgetResult.ok) {
+    return { ok: false, response: policyErrorResponse(budgetResult), policy };
   }
 
   const slot = acquireSlot(apiKeyValue, policy);
@@ -593,7 +648,7 @@ export async function withKeyPolicy(apiKeyValue, provider, handler, options = {}
 }
 
 /**
- * Per-attempt provider budget check (after the target provider is resolved,
+ * Per-attempt provider authorization and budget check (after the target is resolved,
  * e.g. inside handleSingleModelChat / combo fallback). Slot & whole-key
  * breaker were already enforced at entry. Returns a Response to reject with,
  * or null when the request may proceed.
@@ -601,19 +656,23 @@ export async function withKeyPolicy(apiKeyValue, provider, handler, options = {}
 export async function checkProviderBudgetResponse(apiKeyValue, provider) {
   if (!apiKeyValue || !provider) return null;
   const policy = await getPolicyForApiKey(apiKeyValue);
-  if (!policy?.budgets?.length) return null;
+  if (!policy) return null;
   const providerId = await resolveProvider(provider);
+  // Authorize against the full policy before filtering wildcard spend budgets.
+  const access = checkProviderAccess(policy, providerId);
+  if (!access.ok) return policyErrorResponse(access);
   // Only provider-specific budgets (skip "*": already checked at entry)
-  const result = await checkBudget(apiKeyValue, { ...policy, budgets: policy.budgets.filter(b => b.provider !== "*") }, providerId);
+  const result = await checkBudgetSpend(apiKeyValue, { ...policy, budgets: policy.budgets?.filter(b => b.provider !== "*") }, providerId);
   if (!result.ok) return policyErrorResponse(result);
   return null;
 }
 
 /**
- * Evaluate a resolved provider attempt against matching provider or wildcard
+ * Authorize a resolved provider attempt, then evaluate matching provider/wildcard
  * budgets when the USD cost is known up front (search/fetch costPerQuery).
  * Unknown costs fail closed only when such a budget exists — image/TTS/STT
- * should use checkProviderBudgetResponse instead.
+ * should use checkProviderBudgetResponse instead. Authorization denials return
+ * provider_not_allowed regardless of cost or whether spend budgets exist.
  */
 export async function evaluateProviderBudget(apiKeyValue, provider, { costUsd, operation = "request" } = {}) {
   const noopRelease = () => {};
@@ -626,10 +685,13 @@ export async function evaluateProviderBudget(apiKeyValue, provider, { costUsd, o
   if (!apiKeyValue || !provider) return allowed;
 
   const policy = await getPolicyForApiKey(apiKeyValue);
-  if (!policy?.budgets?.length) return allowed;
+  if (!policy) return allowed;
 
   const providerId = await resolveProvider(provider);
-  const matchingBudgets = policy.budgets.filter((budget) => budget.provider === "*" || budget.provider === providerId);
+  const access = checkProviderAccess(policy, providerId);
+  if (!access.ok) return { ...allowed, rejectionResponse: policyErrorResponse(access) };
+
+  const matchingBudgets = (policy.budgets || []).filter((budget) => budget.limitUsd > 0 && (budget.provider === "*" || budget.provider === providerId));
   if (matchingBudgets.length === 0) return allowed;
 
   if (!Number.isFinite(costUsd) || costUsd < 0) {

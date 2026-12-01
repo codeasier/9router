@@ -18,6 +18,7 @@ import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAc
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
 import { withKeyPolicy, evaluateProviderBudget } from "../services/keyPolicy.js";
+import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 
 /**
  * Handle web fetch (URL extraction) request for the SSE/Next.js server.
@@ -97,23 +98,40 @@ export async function handleFetch(request) {
 
     // Combo expansion: providerInput may be a combo name → run fallback/round-robin across providers
     const combos = await getCombos();
-    const comboModels = getComboModelsFromData(providerInput, combos);
+    const directCombo = providerInput.includes("/") ? null : combos.find((combo) => combo.name === providerInput);
+    const isProvider = !!AI_PROVIDERS[resolveProviderId(providerInput)];
+    const comboPolicyDenied = await checkComboPolicyResponse(apiKey, providerInput, {
+      comboName: directCombo?.name ?? (isProvider || providerInput.includes("/") ? "" : undefined),
+      comboModels: directCombo?.models,
+    });
+    if (comboPolicyDenied) return comboPolicyDenied;
+
+    let comboName = providerInput;
+    let comboModels = getComboModelsFromData(providerInput, combos);
+    if (!comboModels && !directCombo && !isProvider && !providerInput.includes("/")) {
+      const { resolveComboTarget } = await import("../services/model.js");
+      const target = await resolveComboTarget(providerInput);
+      if (target) {
+        comboName = target.name;
+        comboModels = getComboModelsFromData(comboName, combos);
+      }
+    }
 
     // Per-key access control: the provider IS the model here, so a
     // restricted key needs the provider id (or the combo) on its list.
-    const keyAccessDenied = await enforceKeyAccessProvider(await getKeyAccessContext(request), providerInput, comboModels);
+    const keyAccessDenied = await enforceKeyAccessProvider(await getKeyAccessContext(request), comboName, comboModels);
     if (keyAccessDenied) return keyAccessDenied;
     if (comboModels) {
       const comboStrategies = settings.comboStrategies || {};
-      const comboStrategy = comboStrategies[providerInput]?.fallbackStrategy || settings.comboStrategy || "fallback";
+      const comboStrategy = comboStrategies[comboName]?.fallbackStrategy || settings.comboStrategy || "fallback";
       const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-      log.info("FETCH", `Combo "${providerInput}" with ${comboModels.length} providers (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("FETCH", `Combo "${comboName}" with ${comboModels.length} providers (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return await handleComboChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m) => handleSingleProviderFetch(b, m, apiKey, reqUrl.pathname, requestId),
         log,
-        comboName: providerInput,
+        comboName,
         comboStrategy,
         comboStickyLimit
       });

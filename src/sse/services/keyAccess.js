@@ -6,7 +6,7 @@
 // RESOLVED identities, so every spelling that routes to the same target is
 // treated the same and no spelling can route somewhere the list does not name:
 //
-//   * a request that routes as a combo (getComboModels — the lookup routing
+//   * a request that routes as a combo (resolveComboTarget — the lookup routing
 //     itself uses) is allowed iff that combo's name is listed;
 //   * a request that routes to a model is allowed iff its resolved
 //     `providerId/model` equals the resolved `providerId/model` of a listed
@@ -29,7 +29,7 @@
 import { getApiKeyByKey, getApiKeyPeriodUsage } from "@/lib/db/repos/apiKeysRepo.js";
 import { isKeyExpired, keyLimitStatus, formatLimitAmount } from "@/shared/utils/keyLimits.js";
 import { getCombos } from "@/lib/db/repos/combosRepo.js";
-import { getModelInfo, getComboModels } from "./model.js";
+import { getModelInfo, resolveComboTarget } from "./model.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
 import {
   KEY_ACCESS_COMBO_OWNER,
@@ -128,6 +128,13 @@ async function getAllowSets(ctx) {
   const models = new Set();
   const providers = new Set();
   for (const entry of ctx.allow) {
+    const combo = await resolveComboTarget(entry);
+    if (combo) {
+      combos.add(lower(combo.name));
+      continue;
+    }
+    // Retain case-insensitive literal combo entries such as allow: ["main"]
+    // for the exact routing target "Main"; alias entries resolve above.
     const key = lower(entry);
     if (comboNames.has(key)) {
       combos.add(key);
@@ -144,8 +151,8 @@ async function getAllowSets(ctx) {
 async function isModelStringAllowed(ctx, requested) {
   const sets = await getAllowSets(ctx);
   const info = await getModelInfo(requested);
-  // provider null ⇔ an existing combo with no members (routes nowhere).
-  if (!info?.provider) return sets.combos.has(lower(requested));
+  // Combo aliases carry the canonical name, including combos with no members.
+  if (!info?.provider) return !!info?.model && sets.combos.has(lower(info.model));
   return sets.models.has(canonicalModel(info.provider, info.model));
 }
 
@@ -165,9 +172,9 @@ export async function enforceKeyAccess(ctx, requested) {
   if (!ctx.restricted) return null;
   if (typeof requested !== "string" || !requested) return keyAccessDeniedResponse(ctx, String(requested ?? ""));
   const sets = await getAllowSets(ctx);
-  const comboModels = await getComboModels(requested);
-  const allowed = comboModels
-    ? sets.combos.has(lower(requested))
+  const combo = await resolveComboTarget(requested);
+  const allowed = combo
+    ? sets.combos.has(lower(combo.name))
     : await isModelStringAllowed(ctx, requested);
   return allowed ? null : keyAccessDeniedResponse(ctx, requested);
 }
