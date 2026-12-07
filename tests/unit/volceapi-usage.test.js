@@ -235,6 +235,45 @@ describe("getUsageForProvider(volceapi)", () => {
     expect(usage.message).toBeUndefined();
   });
 
+  it("names the models whose usage has no upstream credit instead of a generic incomplete note", async () => {
+    mockUsageApis({
+      models: {
+        object: "list",
+        data: [{ id: "volcengine/deepseek-v4.1-flash", credit: 0.15 }],
+      },
+      byModel: {
+        object: "list",
+        window: "today",
+        data: [
+          {
+            model: "deepseek-v4.1-flash",
+            total_tokens: 52_847_044,
+            request_count: 532,
+            daily: [{ date: "2026-09-16", total_tokens: 52_847_044, credit: 4.160448396 }],
+          },
+          {
+            model: "MiniMax-M4",
+            total_tokens: 19_950_008,
+            request_count: 131,
+            daily: [{ date: "2026-09-16", total_tokens: 19_950_008 }],
+          },
+        ],
+      },
+    });
+
+    const usage = await getUsageForProvider({ provider: "volceapi", apiKey: "sk-volce" });
+    expect(usage.details.missingCreditModels).toEqual(["MiniMax-M4"]);
+    expect(usage.details.windows.today.creditComplete).toBe(false);
+    expect(usage.quotas["Credits (today)"]).toMatchObject({
+      used: 4.1604,
+      total: 150,
+      incomplete: true,
+    });
+    expect(usage.quotas["Credits (today)"].remainingPercentage).toBeUndefined();
+    expect(usage.note).toMatch(/MiniMax-M4/);
+    expect(usage.note).toMatch(/no credit/i);
+  });
+
   it("keeps windows complete when the catalog only prices vendor-prefixed ids", async () => {
     mockUsageApis({
       // Live shape: /v1/models lists volcengine/…, baidu/…, dashscope/… and
