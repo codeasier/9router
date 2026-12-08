@@ -106,3 +106,65 @@ describe("stripUnsupportedModalities", () => {
     expect(stripUnsupportedModalities({ messages: [] }, FORMATS.OPENAI, NO_VISION)).toBe(true);
   });
 });
+
+describe("stripUnsupportedModalities removal report", () => {
+  it("reports every capability that actually lost a block", () => {
+    const body = { messages: [{ role: "user", content: [
+      { type: "text", text: "hi" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,xx" } },
+      { type: "input_audio", input_audio: { data: "x", format: "wav" } },
+    ] }] };
+    const report = new Set();
+    stripUnsupportedModalities(body, FORMATS.OPENAI, { vision: false, audioInput: false, pdf: true }, report);
+    expect([...report].sort()).toEqual(["audioInput", "vision"]);
+  });
+
+  it("reports nothing when the request carried no media at all", () => {
+    const body = { messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] };
+    const report = new Set();
+    // The boolean still says "strip-eligible" — only the report distinguishes the two.
+    expect(stripUnsupportedModalities(body, FORMATS.OPENAI, NO_VISION, report)).toBe(true);
+    expect(report.size).toBe(0);
+  });
+
+  it("reports nothing when the model supports every modality", () => {
+    const report = new Set();
+    const body = { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }] };
+    expect(stripUnsupportedModalities(body, FORMATS.OPENAI, ALL, report)).toBe(false);
+    expect(report.size).toBe(0);
+  });
+
+  it("reports vision for message-level image arrays and attachments", () => {
+    const body = { messages: [{
+      role: "user",
+      content: "hi",
+      images: ["data:image/png;base64,xx"],
+      experimental_attachments: [{ contentType: "image/png", url: "x" }],
+      attachments: [{ contentType: "application/pdf", url: "y" }],
+    }] };
+    const report = new Set();
+    stripUnsupportedModalities(body, FORMATS.OPENAI, NO_VISION, report);
+    expect([...report]).toEqual(["vision"]);
+    expect(body.messages[0].images).toBeUndefined();
+    expect(body.messages[0].experimental_attachments).toEqual([]);
+    // A non-image attachment survives, so it must not be counted as a vision drop.
+    expect(body.messages[0].attachments).toHaveLength(1);
+  });
+
+  it("reports per format: claude, responses and gemini", () => {
+    const claude = { messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "x" } }] }] };
+    const claudeReport = new Set();
+    stripUnsupportedModalities(claude, FORMATS.CLAUDE, NO_VISION, claudeReport);
+    expect([...claudeReport]).toEqual(["vision"]);
+
+    const responses = { input: [{ role: "user", content: [{ type: "input_image", image_url: "x" }] }] };
+    const responsesReport = new Set();
+    stripUnsupportedModalities(responses, FORMATS.OPENAI_RESPONSES, NO_VISION, responsesReport);
+    expect([...responsesReport]).toEqual(["vision"]);
+
+    const gemini = { contents: [{ role: "user", parts: [{ inlineData: { mimeType: "application/pdf", data: "x" } }] }] };
+    const geminiReport = new Set();
+    stripUnsupportedModalities(gemini, FORMATS.GEMINI, NO_PDF, geminiReport);
+    expect([...geminiReport]).toEqual(["pdf"]);
+  });
+});

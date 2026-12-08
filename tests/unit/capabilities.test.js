@@ -208,6 +208,45 @@ describe("getCapabilitiesForModel — MiniMax M2.x vision", () => {
   });
 });
 
+describe("getCapabilitiesForModel — unregistered MiniMax ids (#44)", () => {
+  // Regression: a custom combo member upstream of MiniMax (issue #44: volceapi
+  // "test/MiniMax-M4") used to match only the *minimax* catch-all, which declared no
+  // vision, so stripUnsupportedModalities() replaced the client's image blocks with a
+  // placeholder before translation and the model answered "no image was provided".
+  it("gives the MiniMax catch-all vision so an unlisted id keeps its images", () => {
+    for (const [provider, model] of [
+      [null, "MiniMax-M4"],
+      ["volceapi", "test/MiniMax-M4"],
+      [null, "minimax-m4"],
+      [null, "MiniMax-M2.1"],
+      [null, "morph-minimax27-230b"],
+    ]) {
+      expect(getCapabilitiesForModel(provider, model).vision).toBe(true);
+    }
+  });
+
+  it("keeps the catch-all's thinking shape and limits", () => {
+    expect(getCapabilitiesForModel(null, "MiniMax-M4")).toMatchObject({
+      vision: true,
+      reasoning: true,
+      thinkingFormat: "minimax",
+      thinkingCanDisable: false,
+      contextWindow: 200000,
+      maxOutput: 131072,
+    });
+  });
+
+  it("still routes MiniMax image generation to imageOutput, not vision", () => {
+    const caps = getCapabilitiesForModel(null, "minimax-image-01");
+    expect(caps.imageOutput).toBe(true);
+    expect(caps.vision).toBe(false);
+  });
+
+  it("leaves non-MiniMax unregistered ids on the text-only floor", () => {
+    expect(getCapabilitiesForModel(null, "some-unknown-model-x").vision).toBe(false);
+  });
+});
+
 describe("getCapabilitiesForModel — DeepSeek V4 text-only", () => {
   it("deepseek-v4-pro has no vision", () => {
     const caps = getCapabilitiesForModel(null, "deepseek-v4-pro");
