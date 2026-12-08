@@ -192,3 +192,102 @@ describe("handleChatCore per-model overrides", () => {
     expect(call.body.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
   });
 });
+
+// Issue #44: an unregistered model resolved vision:false, so stripUnsupportedModalities()
+// replaced the client's image blocks before translation and the model answered "the image
+// wasn't provided to me" — with no user-side way to declare the modality.
+describe("handleChatCore image modality for unregistered models (#44)", () => {
+  const imageBody = () => ({
+    model: "volceapi/test/MiniMax-M4",
+    stream: false,
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: "what does this say?" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+      ],
+    }],
+  });
+
+  const run = (model, modelOverrides, log) => handleChatCore({
+    body: imageBody(),
+    modelInfo: { provider: "volceapi", model },
+    credentials: { apiKey: "test-key", providerSpecificData: {} },
+    log,
+    connectionId: "test-conn",
+    rtkEnabled: false,
+    cavemanEnabled: false,
+    ponytailEnabled: false,
+    ...(modelOverrides ? { modelOverrides } : {}),
+    clientRawRequest: {
+      endpoint: "/v1/chat/completions",
+      body: imageBody(),
+      headers: { accept: "application/json" },
+    },
+  });
+
+  const newLog = () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), line: vi.fn() });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeMock.mockResolvedValue(jsonResponse());
+  });
+
+  it("forwards the image for an unlisted MiniMax id (catch-all now declares vision)", async () => {
+    await run("test/MiniMax-M4", null, newLog());
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    const content = executeMock.mock.calls[0][0].body.messages[0].content;
+    expect(content.some((b) => b.type === "image_url")).toBe(true);
+    expect(content.some((b) => /image omitted/.test(b.text || ""))).toBe(false);
+  });
+
+  it("forwards the image when a per-model override declares vision", async () => {
+    const log = newLog();
+    await run("test/unregistered-model-x", {
+      "volceapi/test/unregistered-model-x": { capabilities: { vision: true } },
+    }, log);
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    const content = executeMock.mock.calls[0][0].body.messages[0].content;
+    expect(content.some((b) => b.type === "image_url")).toBe(true);
+    expect(log.warn).not.toHaveBeenCalledWith("MODALITY", expect.anything());
+  });
+
+  it("strips the image and says so at warn level when nothing declares vision", async () => {
+    const log = newLog();
+    await run("test/unregistered-model-x", null, log);
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    const content = executeMock.mock.calls[0][0].body.messages[0].content;
+    expect(content.some((b) => b.type === "image_url")).toBe(false);
+    expect(content.some((b) => /image omitted/.test(b.text || ""))).toBe(true);
+    // The drop used to be debug-only, invisible at the default LOG_LEVEL.
+    const warn = log.warn.mock.calls.find(([tag]) => tag === "MODALITY");
+    expect(warn?.[1]).toContain("vision");
+    expect(warn?.[1]).toContain("volceapi/test/unregistered-model-x");
+  });
+
+  it("honours an explicit vision:false over a table that claims vision", async () => {
+    await run("test/MiniMax-M4", {
+      "volceapi/test/MiniMax-M4": { capabilities: { vision: false } },
+    }, newLog());
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    const content = executeMock.mock.calls[0][0].body.messages[0].content;
+    expect(content.some((b) => b.type === "image_url")).toBe(false);
+  });
+
+  it("stays quiet when a text-only request carries no media", async () => {
+    const log = newLog();
+    const body = { model: "volceapi/test/unregistered-model-x", stream: false, messages: [{ role: "user", content: "hi" }] };
+    await handleChatCore({
+      body,
+      modelInfo: { provider: "volceapi", model: "test/unregistered-model-x" },
+      credentials: { apiKey: "test-key", providerSpecificData: {} },
+      log,
+      connectionId: "test-conn",
+      rtkEnabled: false,
+      cavemanEnabled: false,
+      ponytailEnabled: false,
+      clientRawRequest: { endpoint: "/v1/chat/completions", body, headers: { accept: "application/json" } },
+    });
+    expect(log.warn).not.toHaveBeenCalledWith("MODALITY", expect.anything());
+  });
+});

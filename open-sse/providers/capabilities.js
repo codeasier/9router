@@ -725,7 +725,15 @@ export const PATTERN_CAPABILITIES = [
   { pattern: "*minimax-m3*",    caps: { vision: true, reasoning: true, thinkingFormat: "minimax", contextWindow: 1000000, maxOutput: 131072 } },
   { pattern: "*minimax-m2.7*",  caps: { vision: true, reasoning: true, thinkingFormat: "minimax", thinkingCanDisable: false, contextWindow: 204800, maxOutput: 131072 } },
   { pattern: "*minimax-m2.5*",  caps: { vision: true, reasoning: true, thinkingFormat: "minimax", thinkingCanDisable: false, contextWindow: 204800, maxOutput: 131072 } },
-  { pattern: "*minimax*",       caps: { reasoning: true, thinkingFormat: "minimax", thinkingCanDisable: false, contextWindow: 200000, maxOutput: 131072 } },
+  // The catch-all carries vision too: every MiniMax chat line declared above reads
+  // images, and an unregistered id (a custom combo member, a freshly released M-series
+  // release, a reseller's prefixed id) used to land here as text-only, so
+  // stripUnsupportedModalities() silently replaced the client's image blocks with a
+  // placeholder before translation. Guessing "no vision" for an unknown id loses data
+  // with no error; guessing "vision" only risks an upstream rejection the user can see.
+  // Non-chat MiniMax ids (image/tts/video) never reach the chat modality strip, and
+  // "*minimax*image*" above still wins for image generation.
+  { pattern: "*minimax*",       caps: { vision: true, reasoning: true, thinkingFormat: "minimax", thinkingCanDisable: false, contextWindow: 200000, maxOutput: 131072 } },
 
   // ── Xiaomi MiMo (vision + <think>-tag reasoning, always-on, can't disable) ──
   { pattern: "*mimo*v2.6*",     caps: { vision: true, audioInput: true, videoInput: true, reasoning: true, thinkingFormat: "deepseek", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 } },
