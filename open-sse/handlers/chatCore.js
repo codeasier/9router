@@ -220,9 +220,23 @@ async function handleChatCoreAttempt({ body, modelInfo, credentials, log, onCred
 
   // Auto-strip media blocks the model can't read (vision/audio/pdf) before translation.
   if (!passthrough) {
-    const caps = getCapabilitiesForModel(provider, model);
-    if (stripUnsupportedModalities(body, sourceFormat, caps)) {
-      log?.debug?.("MODALITY", `stripped unsupported media for ${provider}/${model}`);
+    // A user-declared modality wins over the capability tables: they are the only outlet
+    // for a model no table, catalog entry or name heuristic knows, which would otherwise
+    // resolve vision:false and lose the client's images before translation.
+    const caps = { ...getCapabilitiesForModel(provider, model), ...(override?.capabilities || {}) };
+    const droppedModalities = new Set();
+    if (stripUnsupportedModalities(body, sourceFormat, caps, droppedModalities)) {
+      if (droppedModalities.size > 0) {
+        // Visible at the default LOG_LEVEL on purpose: a silent drop is indistinguishable
+        // from the model ignoring the image, which is what makes it so hard to diagnose.
+        log?.warn?.(
+          "MODALITY",
+          `dropped ${[...droppedModalities].join(", ")} from the request — ${provider}/${model} is not registered as supporting it. `
+          + `Declare it via settings.modelOverrides["${provider}/${model}"].capabilities to forward it.`,
+        );
+      } else {
+        log?.debug?.("MODALITY", `no unsupported media in the request for ${provider}/${model}`);
+      }
     }
     // Convert remote image URLs to base64 for targets that can't fetch URLs.
     try {
