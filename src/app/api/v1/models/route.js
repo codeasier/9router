@@ -7,7 +7,7 @@ import {
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
-import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
+import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getSettings } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -26,6 +26,8 @@ import { LLM_KIND, comboMatchesKinds } from "@/sse/services/modelAllowlist";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
+import { getModelInfo } from "@/sse/services/model.js";
+import { comboProtocols, modelProtocols, protocolFields } from "@/sse/services/modelProtocols.js";
 import { mergeCustomHeaders } from "../../../../../open-sse/utils/customHeaders.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
@@ -387,7 +389,7 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
   };
 }
 
-function collectComboModels(combos, kindFilter) {
+async function collectComboModels(combos, kindFilter, protocolContext) {
   const models = [];
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
@@ -409,6 +411,10 @@ function collectComboModels(combos, kindFilter) {
       const { contextWindow, maxOutput } = comboSeatLimits(combo, combosByName);
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
+      if (protocolContext) {
+        const protocols = await comboProtocols(combo, combosByName, getModelInfo, protocolContext.settings, protocolContext.connections);
+        Object.assign(entry, protocolFields(protocols));
+      }
     }
     models.push(entry);
   }
@@ -447,14 +453,25 @@ export async function buildModelsList(kindFilter, options = {}) {
     console.log("Could not fetch combos");
   }
 
-  const models = collectComboModels(combos, kindFilter);
+  let protocolContext = null;
+  const hasComboSeats = combos.some((combo) => comboMatchesKinds(combo, kindFilter) &&
+    (!combo.kind || combo.kind === LLM_KIND) && Array.isArray(combo.models) && combo.models.length > 0);
+  if (hasComboSeats || !combosOnly) {
+    try {
+      const [settings, connections] = await Promise.all([getSettings(), getProviderConnections()]);
+      if (settings && Array.isArray(connections)) protocolContext = { settings, connections };
+    } catch {
+      // Protocol fields are optional: do not guess when the routing snapshot is unavailable.
+    }
+  }
+  const models = await collectComboModels(combos, kindFilter, protocolContext);
   if (combosOnly) {
     return dedupeModels(models);
   }
 
   let connections = [];
   try {
-    connections = await getProviderConnections();
+    connections = protocolContext?.connections || await getProviderConnections();
     connections = connections.filter(c => c.isActive !== false);
   } catch (e) {
     console.log("Could not fetch providers, returning all models");
@@ -513,6 +530,9 @@ export async function buildModelsList(kindFilter, options = {}) {
           object: "model",
           owned_by: alias,
           capabilities: getCapabilitiesForModel(alias, model.id),
+          ...(protocolContext && modelKind(model) === LLM_KIND
+            ? protocolFields(modelProtocols(providerId, model.id, protocolContext.settings, protocolContext.connections))
+            : {}),
         });
       }
     }
@@ -527,11 +547,20 @@ export async function buildModelsList(kindFilter, options = {}) {
       const modelId = String(customModel.id).trim();
       if (!modelId) continue;
 
-      models.push({
+      const entry = {
         id: `${providerAlias}/${modelId}`,
         object: "model",
         owned_by: providerAlias,
-      });
+      };
+      if (protocolContext) {
+        try {
+          const info = await getModelInfo(entry.id);
+          Object.assign(entry, protocolFields(modelProtocols(info?.provider, info?.model, protocolContext.settings, protocolContext.connections)));
+        } catch {
+          // An unresolved custom prefix leaves its protocol unknown.
+        }
+      }
+      models.push(entry);
     }
   } else {
     for (const [providerId, conn] of activeConnectionByProvider.entries()) {
@@ -685,6 +714,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
+          if (protocolContext) Object.assign(model, protocolFields(modelProtocols(providerId, modelId, protocolContext.settings, protocolContext.connections)));
           let contextWindow = caps?.contextWindow;
           let maxOutput = caps?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial
