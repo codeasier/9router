@@ -37,8 +37,12 @@ export function modelProtocols(provider, model, settings, connections) {
   return protocols.length ? protocols : null;
 }
 
-export function protocolFields(protocols) {
-  return protocols?.length ? { protocols, recommended_protocol: protocols[0] } : {};
+export function protocolFields(protocols, recommended = null) {
+  if (!protocols?.length) return {};
+  return {
+    protocols,
+    recommended_protocol: protocols.includes(recommended) ? recommended : protocols[0],
+  };
 }
 
 // Reuse the actual model resolver for aliases, custom prefixes and nested

@@ -22,10 +22,22 @@ export const COMBO_THINKING_LEVELS = [
   "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "thinking",
 ];
 
+// Public protocol names published by /v1/models. Keep the order stable: the
+// first selected protocol is the automatic recommendation when none is chosen.
+export const COMBO_PROTOCOLS = [
+  { key: "openai-chat", label: "Chat Completions" },
+  { key: "openai-responses", label: "Responses" },
+  { key: "anthropic-messages", label: "Messages" },
+  { key: "google-generate-content", label: "Gemini generateContent" },
+];
+const COMBO_PROTOCOL_KEYS = COMBO_PROTOCOLS.map(({ key }) => key);
+const COMBO_PROTOCOL_KEY_SET = new Set(COMBO_PROTOCOL_KEYS);
+
 const BOOLEAN_FIELDS = new Set([
   ...COMBO_INPUT_CAPABILITIES, ...COMBO_FEATURE_CAPABILITIES,
 ].map(({ key }) => key));
 const LIMIT_FIELDS = new Set(["contextWindow", "maxOutput"]);
+const PROTOCOL_META_FIELDS = new Set(["protocols", "recommendedProtocol"]);
 
 // A sparse override: absent/null fields inherit member metadata. Replacing this
 // object with {} restores automatic aggregation without altering combo members.
@@ -36,11 +48,22 @@ export function normalizeComboCapabilities(value) {
   }
   const result = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!BOOLEAN_FIELDS.has(key) && !LIMIT_FIELDS.has(key) && key !== "thinkingLevels") {
+    if (!BOOLEAN_FIELDS.has(key) && !LIMIT_FIELDS.has(key) && key !== "thinkingLevels" && !PROTOCOL_META_FIELDS.has(key)) {
       throw new Error(`Unknown combo capability: ${key}`);
     }
     if (entry == null) continue;
-    if (BOOLEAN_FIELDS.has(key)) {
+    if (key === "protocols") {
+      if (!Array.isArray(entry) || entry.some((protocol) => typeof protocol !== "string" || !COMBO_PROTOCOL_KEY_SET.has(protocol))) {
+        throw new Error(`protocols must contain only: ${COMBO_PROTOCOL_KEYS.join(", ")}`);
+      }
+      const selected = new Set(entry);
+      if (selected.size > 0) result.protocols = COMBO_PROTOCOL_KEYS.filter((key) => selected.has(key));
+    } else if (key === "recommendedProtocol") {
+      if (typeof entry !== "string" || !COMBO_PROTOCOL_KEY_SET.has(entry)) {
+        throw new Error(`recommendedProtocol must be one of: ${COMBO_PROTOCOL_KEYS.join(", ")}`);
+      }
+      result.recommendedProtocol = entry;
+    } else if (BOOLEAN_FIELDS.has(key)) {
       if (typeof entry !== "boolean") throw new Error(`${key} must be a boolean`);
       result[key] = entry;
     } else if (LIMIT_FIELDS.has(key)) {
@@ -58,7 +81,25 @@ export function normalizeComboCapabilities(value) {
   if (result.contextWindow && result.maxOutput > result.contextWindow) {
     throw new Error("maxOutput must not exceed contextWindow");
   }
+  if (result.recommendedProtocol && !result.protocols?.includes(result.recommendedProtocol)) {
+    throw new Error("recommendedProtocol must be one of protocols");
+  }
   return result;
+}
+
+// Tolerant read for already-stored data: drop unknown entries and repair a
+// recommendation that is not in the list. Empty/invalid input means "auto".
+export function configuredComboProtocols(combo) {
+  const list = combo?.capabilities?.protocols;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const selected = new Set(list.filter((protocol) => typeof protocol === "string" && COMBO_PROTOCOL_KEY_SET.has(protocol)));
+  if (selected.size === 0) return null;
+  const protocols = COMBO_PROTOCOL_KEYS.filter((key) => selected.has(key));
+  const recommended = combo?.capabilities?.recommendedProtocol;
+  return {
+    protocols,
+    recommended: protocols.includes(recommended) ? recommended : null,
+  };
 }
 
 // Browser and API use the same merge. Resolve nested combos here so their manual
@@ -73,8 +114,12 @@ export function resolveComboCapabilities(combo, combos = [], resolveCaps = null,
       : resolveCaps?.(id);
   };
   const inherited = aggregateComboCapabilities(combo.models, null, resolveMember);
-  const override = combo.capabilities || {};
-  if (!inherited && Object.keys(override).length === 0) return null;
+  // Protocol metadata is published as top-level `protocols` /
+  // `recommended_protocol`, not as nested model capabilities.
+  const capabilityOverride = { ...(combo.capabilities || {}) };
+  delete capabilityOverride.protocols;
+  delete capabilityOverride.recommendedProtocol;
+  if (!inherited && Object.keys(capabilityOverride).length === 0) return null;
 
   const primary = combo.models?.[0];
   const nested = primary && !primary.includes("/") && combos.find((entry) => entry.name === primary);
@@ -82,7 +127,7 @@ export function resolveComboCapabilities(combo, combos = [], resolveCaps = null,
   const levels = nested
     ? resolveMember(primary)?.thinkingLevels
     : getThinkingLevels(parsed.provider, parsed.model);
-  const caps = { ...inherited, ...(levels ? { thinkingLevels: levels } : {}), ...override };
+  const caps = { ...inherited, ...(levels ? { thinkingLevels: levels } : {}), ...capabilityOverride };
   if (caps.reasoning === false) caps.thinkingLevels = [];
   else if (caps.thinkingCanDisable === false && caps.thinkingLevels) {
     caps.thinkingLevels = caps.thinkingLevels.filter((level) => level !== "none");

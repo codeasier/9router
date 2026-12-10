@@ -13,6 +13,7 @@ vi.mock("@/lib/localDb", () => db);
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: vi.fn(async () => ({})) }));
 
 const { GET, buildModelsList } = await import("../../src/app/api/v1/models/route.js");
+const { GET: getComboProtocols } = await import("../../src/app/api/combos/[id]/protocols/route.js");
 const { modelProtocols } = await import("../../src/sse/services/modelProtocols.js");
 
 beforeEach(() => {
@@ -88,6 +89,59 @@ describe("native protocol metadata", () => {
     } finally {
       fetch.mockRestore();
     }
+  });
+
+  it("publishes manually configured combo protocols over derivation", async () => {
+    db.getCombos.mockResolvedValue([{
+      name: "manual",
+      models: ["gemini/gemini-2.5-pro"],
+      capabilities: {
+        protocols: ["openai-chat", "openai-responses"],
+        recommendedProtocol: "openai-responses",
+      },
+    }]);
+    let body = await (await GET()).json();
+    expect(body.data[0]).toMatchObject({
+      protocols: ["openai-chat", "openai-responses"],
+      recommended_protocol: "openai-responses",
+    });
+    expect(body.data[0].capabilities).not.toHaveProperty("protocols");
+    expect(body.data[0].capabilities).not.toHaveProperty("recommendedProtocol");
+    // Stored values still publish when the routing snapshot is unavailable.
+    db.getSettings.mockRejectedValue(new Error("unavailable"));
+    body = await (await GET()).json();
+    expect(body.data[0]).toMatchObject({
+      protocols: ["openai-chat", "openai-responses"],
+      recommended_protocol: "openai-responses",
+    });
+  });
+
+  it("exposes the automatic list for the properties dialog, ignoring stored overrides", async () => {
+    db.getCombos.mockResolvedValue([{
+      id: "combo-1",
+      name: "manual",
+      models: ["kimi/k3.1-pro"],
+      capabilities: { protocols: ["openai-chat"], recommendedProtocol: "openai-chat" },
+    }]);
+    const response = await getComboProtocols(null, { params: Promise.resolve({ id: "combo-1" }) });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      protocols: ["openai-chat", "openai-responses", "anthropic-messages"],
+      recommended_protocol: "openai-chat",
+    });
+  });
+
+  it("repairs a stored recommendation outside the configured list", async () => {
+    db.getCombos.mockResolvedValue([{
+      name: "manual",
+      models: ["kimi/k3.1-pro"],
+      capabilities: { protocols: ["openai-chat"], recommendedProtocol: "openai-responses" },
+    }]);
+    const body = await (await GET()).json();
+    expect(body.data[0]).toMatchObject({
+      protocols: ["openai-chat"],
+      recommended_protocol: "openai-chat",
+    });
   });
 
   it("resolves a compatible node prefix using its selected account", async () => {
