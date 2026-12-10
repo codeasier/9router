@@ -1,24 +1,57 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Input, Modal, Select } from "@/shared/components";
 import {
   COMBO_INPUT_CAPABILITIES,
   COMBO_FEATURE_CAPABILITIES,
+  COMBO_PROTOCOLS,
   COMBO_THINKING_LEVELS,
   normalizeComboCapabilities,
   resolveComboCapabilities,
 } from "@/shared/utils/comboCapabilities.js";
 
+const PROTOCOL_LABELS = Object.fromEntries(COMBO_PROTOCOLS.map(({ key, label }) => [key, label]));
+
 export default function ComboCapabilitiesModal({ combo, combos, getCaps, onClose, onSave }) {
   const [draft, setDraft] = useState(() => ({ ...combo.capabilities }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [derivedProtocols, setDerivedProtocols] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/combos/${combo.id}/protocols`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.protocols?.length) setDerivedProtocols(data);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [combo.id]);
   const inherited = resolveComboCapabilities({ ...combo, capabilities: {} }, combos, getCaps);
   const patch = (key, value) => setDraft((prev) => {
     const next = { ...prev };
     if (value === undefined) delete next[key];
     else next[key] = value;
+    return next;
+  });
+  const selectedProtocols = draft.protocols || [];
+  const recommendedValue = selectedProtocols.includes(draft.recommendedProtocol) ? draft.recommendedProtocol : "auto";
+  const toggleProtocol = (key, checked) => setDraft((prev) => {
+    const current = prev.protocols || [];
+    const selected = new Set(checked
+      ? [...current, key]
+      : current.filter((protocol) => protocol !== key));
+    if (selected.size === 0) {
+      const next = { ...prev };
+      delete next.protocols;
+      delete next.recommendedProtocol;
+      return next;
+    }
+    const protocols = COMBO_PROTOCOLS.map(({ key: protocol }) => protocol).filter((protocol) => selected.has(protocol));
+    const next = { ...prev, protocols };
+    if (protocols.includes(prev.recommendedProtocol)) next.recommendedProtocol = prev.recommendedProtocol;
+    else delete next.recommendedProtocol;
     return next;
   });
   const close = () => { if (!saving) onClose(); };
@@ -107,6 +140,61 @@ export default function ComboCapabilitiesModal({ combo, combos, getCaps, onClose
               />
             ))}
           </div>
+        </section>
+
+        <section className="flex flex-col gap-3" aria-label="Protocols">
+          <div>
+            <h3 className="text-sm font-semibold">API protocols</h3>
+            <p className="mt-1 text-xs text-text-muted">
+              Leave all unchecked to derive protocols from the combo&apos;s members.
+              A manual selection overrides what /v1/models publishes.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {COMBO_PROTOCOLS.map(({ key, label }) => (
+              <label key={key} className="flex cursor-pointer items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedProtocols.includes(key)}
+                  disabled={saving}
+                  onChange={(e) => toggleProtocol(key, e.target.checked)}
+                  className="h-4 w-4 rounded accent-primary"
+                />
+                <span>{label}</span>
+                <code className="text-xs text-text-muted">{key}</code>
+              </label>
+            ))}
+          </div>
+          {derivedProtocols && (
+            <p className="text-xs text-text-muted">
+              Auto: {derivedProtocols.protocols.map((protocol) => PROTOCOL_LABELS[protocol] || protocol).join(", ")}
+              {derivedProtocols.recommended_protocol
+                ? `; recommended ${PROTOCOL_LABELS[derivedProtocols.recommended_protocol] || derivedProtocols.recommended_protocol}`
+                : ""}
+            </p>
+          )}
+          <Select
+            label="Recommended protocol"
+            aria-label="Recommended protocol"
+            value={recommendedValue}
+            onChange={(e) => patch("recommendedProtocol", e.target.value === "auto" ? undefined : e.target.value)}
+            options={[
+              {
+                value: "auto",
+                label: selectedProtocols.length
+                  ? `Auto (${PROTOCOL_LABELS[selectedProtocols[0]] || selectedProtocols[0]})`
+                  : `Auto — ${derivedProtocols?.recommended_protocol
+                    ? (PROTOCOL_LABELS[derivedProtocols.recommended_protocol] || derivedProtocols.recommended_protocol)
+                    : "derived from members"}`,
+              },
+              ...selectedProtocols.map((protocol) => ({
+                value: protocol,
+                label: PROTOCOL_LABELS[protocol] || protocol,
+              })),
+            ]}
+            disabled={saving || selectedProtocols.length === 0}
+            hint="Must be one of the selected supported protocols. Auto uses the first selected protocol."
+          />
         </section>
 
         <section className="flex flex-col gap-3" aria-label="Input types">

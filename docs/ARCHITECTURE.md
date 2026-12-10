@@ -574,6 +574,14 @@ fusion judges may route separately and are not included. Cycles, unknown
 targets and empty intersections are omitted. Gemini-family envelope formats such as `antigravity` and `gemini-cli`
 are not advertised as native Gemini wire when they require translation.
 
+A combo's properties may override the published values with
+`capabilities.protocols` (the supported list) and
+`capabilities.recommendedProtocol` (one of that list). Leaving them unset
+derives both values from the members. A manual list overrides the no-translation
+intersection: protocols the members do not natively serve still work through
+translation, but lose the lossless guarantee. The dashboard exposes these fields
+in the Combo properties dialog and shows the automatic list separately.
+
 Missing fields mean **unknown**, not unsupported: clients should use their own
 default. A snapshot can become stale if routing configuration changes. The
 metadata concerns protocol translation, not other gateway transformations,

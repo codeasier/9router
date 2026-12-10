@@ -27,7 +27,7 @@ import { LLM_KIND, comboMatchesKinds } from "@/sse/services/modelAllowlist";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
-import { resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
+import { configuredComboProtocols, resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
 import { getModelInfo } from "@/sse/services/model.js";
 import { comboProtocols, modelProtocols, protocolFields } from "@/sse/services/modelProtocols.js";
 import { mergeCustomHeaders } from "../../../../../open-sse/utils/customHeaders.js";
@@ -415,7 +415,12 @@ async function collectComboModels(combos, kindFilter, protocolContext) {
       const { contextWindow, maxOutput } = comboSeatLimits(combo, combosByName);
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
-      if (protocolContext) {
+      // Stored combo properties win over derivation, including when the
+      // routing snapshot is unavailable.
+      const configuredProtocols = configuredComboProtocols(combo);
+      if (configuredProtocols) {
+        Object.assign(entry, protocolFields(configuredProtocols.protocols, configuredProtocols.recommended));
+      } else if (protocolContext) {
         const protocols = await comboProtocols(combo, combosByName, getModelInfo, protocolContext.settings, protocolContext.connections);
         Object.assign(entry, protocolFields(protocols));
       }

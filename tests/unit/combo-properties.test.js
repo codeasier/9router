@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { normalizeComboCapabilities, resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
+import {
+  configuredComboProtocols,
+  normalizeComboCapabilities,
+  resolveComboCapabilities,
+} from "@/shared/utils/comboCapabilities.js";
 
 describe("Combo model properties", () => {
   it("inherits member metadata by default and supports sparse overrides including false", () => {
@@ -48,5 +52,40 @@ describe("Combo model properties", () => {
   it("normalizes reset and inherited values while retaining explicit empty levels", () => {
     expect(normalizeComboCapabilities(null)).toEqual({});
     expect(normalizeComboCapabilities({ contextWindow: null, vision: false, thinkingLevels: [] })).toEqual({ vision: false, thinkingLevels: [] });
+  });
+
+  it("normalizes manually selected protocols and their recommendation", () => {
+    expect(normalizeComboCapabilities({
+      protocols: ["openai-responses", "openai-chat", "openai-chat"],
+      recommendedProtocol: "openai-chat",
+    })).toEqual({
+      protocols: ["openai-chat", "openai-responses"],
+      recommendedProtocol: "openai-chat",
+    });
+    expect(normalizeComboCapabilities({ protocols: [], recommendedProtocol: null })).toEqual({});
+    expect(() => normalizeComboCapabilities({ protocols: ["invalid"] })).toThrow();
+    expect(() => normalizeComboCapabilities({ protocols: "openai-chat" })).toThrow();
+    expect(() => normalizeComboCapabilities({ recommendedProtocol: "openai-chat" })).toThrow();
+    expect(() => normalizeComboCapabilities({
+      protocols: ["openai-chat"], recommendedProtocol: "openai-responses",
+    })).toThrow();
+  });
+
+  it("reads stored protocol metadata tolerantly and does not leak it into capabilities", () => {
+    expect(configuredComboProtocols({
+      capabilities: { protocols: ["openai-chat", "unknown", "openai-chat"], recommendedProtocol: "openai-chat" },
+    })).toEqual({ protocols: ["openai-chat"], recommended: "openai-chat" });
+    expect(configuredComboProtocols({
+      capabilities: { protocols: ["openai-chat"], recommendedProtocol: "openai-responses" },
+    })).toEqual({ protocols: ["openai-chat"], recommended: null });
+    expect(configuredComboProtocols({ capabilities: { protocols: [] } })).toBeNull();
+    expect(configuredComboProtocols({ capabilities: { protocols: ["unknown"] } })).toBeNull();
+    expect(configuredComboProtocols({ capabilities: {} })).toBeNull();
+    const combo = { name: "manual", models: ["cx/gpt-5.6-sol"], capabilities: {
+      protocols: ["openai-chat", "openai-responses"], recommendedProtocol: "openai-responses",
+    } };
+    const resolved = resolveComboCapabilities(combo);
+    expect(resolved).not.toHaveProperty("protocols");
+    expect(resolved).not.toHaveProperty("recommendedProtocol");
   });
 });
