@@ -39,9 +39,10 @@ const ESTIMATED_SCORES = Object.freeze({
   // Flash tier (320B/18B): DeepSWE 63.4, Terminal-Bench 2.1 84.3. Sits above
   // Qwen 3.8 Flash and below Gemini 3.8 Flash, matching both of those suites.
   "glm-5.3-flash": 78,
-  // Terminal-Bench 4.0 65.7 (ahead of GPT-6 Astra 58.2), DeepSWE up to 75.5,
-  // LiveBench coding 67.8.
-  "kimi-k3.1-pro": 93,
+  // Operator-calibrated on 2026-12-11 (was 93): Terminal-Bench 4.0 65.7 /
+  // DeepSWE 75.5 / LiveBench coding 67.8 do not hold up against the
+  // frontier-tier placement on this gateway.
+  "kimi-k3.1-pro": 85,
   // Reported ~79 under mini-SWE-agent; DeepSWE 77-79, Terminal-Bench 2.1 90.6.
   "deepseek-v4.1-flash": 82,
   // FrontierCode 2.0 44.2, Terminal-Bench ~62.1, SWE-Atlas 55.1. GPT-5.6 Sol
@@ -64,8 +65,9 @@ const ESTIMATED_SCORES = Object.freeze({
   "gemini-3.8-flash": 80,
   // SWE-bench Pro 62.5, SWE-bench Multilingual 81.0, DeepSWE 58.7.
   "qwen3.8-flash": 77,
-  // 2.74T MoE: SWE-Marathon v1.2 44.0, FrontierCode-AA 2.0 33.0.
-  "minimax-m4": 85,
+  // Operator-calibrated on 2026-12-11 (was 85): 2.74T MoE with SWE-Marathon
+  // v1.2 44.0 / FrontierCode-AA 2.0 33.0, placed one point above Kimi K3.1 Pro.
+  "minimax-m4": 86,
 });
 
 // Transport and reasoning variants share the base model's capability: a
