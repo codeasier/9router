@@ -5,6 +5,8 @@ import { getModelSupportedFormats, getModelThinking } from "../../open-sse/confi
 import {
   applyModelOverridePatch,
   buildForcedTransport,
+  CAPABILITY_OVERRIDE_KEYS,
+  normalizeCapabilitiesOverride,
   normalizeProtocol,
   overrideLookupKeys,
   protocolOptionsForModel,
@@ -41,6 +43,59 @@ describe("applyModelOverridePatch", () => {
       { protocol: "auto", thinking: "auto" },
     );
     expect(next).toEqual({});
+  });
+
+  it("keeps declared capabilities, including an explicit false", () => {
+    const next = applyModelOverridePatch({}, "volceapi/test/MiniMax-M4", {
+      capabilities: { vision: false, pdf: true },
+    });
+    expect(next).toEqual({
+      "volceapi/test/MiniMax-M4": { capabilities: { vision: false, pdf: true } },
+    });
+  });
+
+  it("drops an entry whose capabilities carry no usable key", () => {
+    const next = applyModelOverridePatch(
+      { "volceapi/test/MiniMax-M4": { capabilities: { vision: true } } },
+      "volceapi/test/MiniMax-M4",
+      { capabilities: { vision: "yes", bogus: 1 } },
+    );
+    expect(next).toEqual({});
+  });
+
+  it("keeps capabilities while another field is patched", () => {
+    const next = applyModelOverridePatch(
+      { "volceapi/test/MiniMax-M4": { capabilities: { vision: true } } },
+      "volceapi/test/MiniMax-M4",
+      { thinking: "high" },
+    );
+    expect(next).toEqual({
+      "volceapi/test/MiniMax-M4": { capabilities: { vision: true }, thinking: "high" },
+    });
+  });
+});
+
+describe("normalizeCapabilitiesOverride", () => {
+  it("only accepts booleans for the modalities the strip consults", () => {
+    expect(CAPABILITY_OVERRIDE_KEYS).toEqual(["vision", "audioInput", "pdf"]);
+    expect(normalizeCapabilitiesOverride({
+      vision: true,
+      audioInput: false,
+      pdf: true,
+      // Not consulted by translator/concerns/modality.js — must not be promised.
+      videoInput: true,
+      imageOutput: true,
+      contextWindow: 1000000,
+      reasoning: true,
+    })).toEqual({ vision: true, audioInput: false, pdf: true });
+  });
+
+  it("returns null for anything without a usable key", () => {
+    expect(normalizeCapabilitiesOverride(null)).toBeNull();
+    expect(normalizeCapabilitiesOverride("vision")).toBeNull();
+    expect(normalizeCapabilitiesOverride(["vision"])).toBeNull();
+    expect(normalizeCapabilitiesOverride({})).toBeNull();
+    expect(normalizeCapabilitiesOverride({ vision: "true" })).toBeNull();
   });
 });
 
@@ -80,6 +135,52 @@ describe("resolveModelOverride merge", () => {
     });
     expect(resolved.thinking).toBe("high");
     expect(resolved.protocol).toBe(FORMATS.CLAUDE);
+  });
+
+  it("declares capabilities for a model no capability table knows (#44)", () => {
+    const resolved = resolveModelOverride({
+      provider: "volceapi",
+      model: "test/MiniMax-M4",
+      credentials: {},
+      settings: { modelOverrides: { "volceapi/test/MiniMax-M4": { capabilities: { vision: true } } } },
+    });
+    expect(resolved.capabilities).toEqual({ vision: true });
+  });
+
+  it("resolves capabilities through the thinking-suffix stripped key", () => {
+    const resolved = resolveModelOverride({
+      provider: "volceapi",
+      model: "test/MiniMax-M4(high)",
+      credentials: {},
+      settings: { modelOverrides: { "volceapi/test/MiniMax-M4": { capabilities: { vision: true } } } },
+    });
+    expect(resolved.capabilities).toEqual({ vision: true });
+  });
+
+  it("prefers connection capabilities over settings, and reports null when undeclared", () => {
+    expect(resolveModelOverride({
+      provider: "volceapi",
+      model: "test/MiniMax-M4",
+      credentials: { providerSpecificData: { modelConfigs: { "test/MiniMax-M4": { capabilities: { vision: false } } } } },
+      settings: { modelOverrides: { "volceapi/test/MiniMax-M4": { capabilities: { vision: true, pdf: true } } } },
+    }).capabilities).toEqual({ vision: false });
+
+    expect(resolveModelOverride({
+      provider: "volceapi",
+      model: "test/MiniMax-M4",
+      credentials: {},
+      settings: { modelOverrides: {} },
+    }).capabilities).toBeNull();
+  });
+
+  it("carries capabilities through resolveChatRouting", () => {
+    const routing = resolveChatRouting({
+      provider: "volceapi",
+      model: "test/MiniMax-M4",
+      sourceFormat: FORMATS.OPENAI,
+      settings: { modelOverrides: { "volceapi/test/MiniMax-M4": { capabilities: { vision: true } } } },
+    });
+    expect(routing.override.capabilities).toEqual({ vision: true });
   });
 });
 

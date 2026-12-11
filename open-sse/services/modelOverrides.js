@@ -1,4 +1,5 @@
-// Per-model gateway overrides: thinking intensity + protocol (chat/responses/messages).
+// Per-model gateway overrides: thinking intensity + protocol (chat/responses/messages)
+// + declared input modalities (capabilities).
 // Merge: connection providerSpecificData.modelConfigs[model]
 //      > settings.modelOverrides["provider/model"]
 //      > registry static thinking (protocol still uses existing targetFormat path).
@@ -41,6 +42,27 @@ export const BINARY_PROTOCOLS = new Set([
 
 const KNOWN_LEVEL_ALIASES = new Set(["max", "ultra", "xhigh", "minimal", "thinking"]);
 
+// Input modalities the pre-translation strip actually consults
+// (translator/concerns/modality.js). Deliberately not the whole DEFAULT_CAPABILITIES
+// surface: thinking shapes, limits and output modalities are resolved by other
+// consumers that never read this override, so accepting them here would promise an
+// effect the gateway does not deliver. This is the only user-side outlet for a model
+// that no capability table, catalog entry or name heuristic knows — without it such a
+// model resolves vision:false and its images are dropped before translation.
+export const CAPABILITY_OVERRIDE_KEYS = ["vision", "audioInput", "pdf"];
+
+// Keep boolean values only, including an explicit false: turning a capability OFF that
+// the tables claim is as legitimate as turning one on. Anything else is dropped so a
+// malformed entry cannot masquerade as a declaration.
+export function normalizeCapabilitiesOverride(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const clean = {};
+  for (const key of CAPABILITY_OVERRIDE_KEYS) {
+    if (typeof value[key] === "boolean") clean[key] = value[key];
+  }
+  return Object.keys(clean).length ? clean : null;
+}
+
 function firstNonAuto(...values) {
   for (const value of values) {
     if (typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "auto") {
@@ -62,6 +84,11 @@ export function applyModelOverridePatch(overrides, key, patch) {
   const entry = { ...(next[key] || {}), ...(patch && typeof patch === "object" ? patch : {}) };
   if (!entry.thinking || entry.thinking === "auto") delete entry.thinking;
   if (!entry.protocol || entry.protocol === "auto") delete entry.protocol;
+  // Capabilities are booleans, so `false` must survive — unlike thinking/protocol,
+  // "unset" is not falsy here. Only an entry with no usable key is dropped.
+  const capabilities = normalizeCapabilitiesOverride(entry.capabilities);
+  if (capabilities) entry.capabilities = capabilities;
+  else delete entry.capabilities;
   if (Object.keys(entry).length === 0) delete next[key];
   else next[key] = entry;
   return next;
@@ -103,6 +130,10 @@ export function resolveModelOverride({ provider, model, credentials, settings } 
   return {
     thinking: firstNonAuto(connection?.thinking, global?.thinking, getModelThinking(alias, model)),
     protocol: normalizeProtocol(connection?.protocol) || normalizeProtocol(global?.protocol),
+    // Whole-layer precedence, like thinking/protocol: a connection that declares any
+    // modality replaces the settings entry rather than merging key by key.
+    capabilities: normalizeCapabilitiesOverride(connection?.capabilities)
+      || normalizeCapabilitiesOverride(global?.capabilities),
   };
 }
 

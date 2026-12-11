@@ -177,6 +177,7 @@ function buildWindowDetails({ window, summary, byModel, byProvider, modelIndex }
   if (!tokens) incompleteReasons.push(`summary-${window}`);
 
   const modelRows = [];
+  const missingCreditModels = [];
   let credit = 0;
   let creditComplete = Boolean(tokens) && Array.isArray(byModel);
   if (!Array.isArray(byModel)) {
@@ -204,6 +205,7 @@ function buildWindowDetails({ window, summary, byModel, byProvider, modelIndex }
       }
       if (!resolved.complete) {
         creditComplete = false;
+        if (usedTokens > 0) missingCreditModels.push(modelId);
         if (resolved.reason) incompleteReasons.push(`${resolved.reason}:${modelId}`);
       } else {
         credit += resolved.credit;
@@ -236,6 +238,7 @@ function buildWindowDetails({ window, summary, byModel, byProvider, modelIndex }
     credit: roundCredit(credit),
     creditComplete,
     incompleteReasons,
+    missingCreditModels,
     resetAt: resetAtForWindow(window, date, timezone),
     byModel: modelRows,
     byProvider: providerRows,
@@ -303,6 +306,7 @@ export async function getVolceapiUsage(apiKey = null, proxyOptions = null, provi
       }));
     }
     const quotas = {};
+    const missingCreditModels = new Set();
 
     for (const window of VOLCEAPI_WINDOWS) {
       const built = buildWindowDetails({
@@ -322,6 +326,7 @@ export async function getVolceapiUsage(apiKey = null, proxyOptions = null, provi
       };
       details.byModel[window] = built.byModel;
       details.byProvider[window] = built.byProvider;
+      for (const modelId of built.missingCreditModels) missingCreditModels.add(modelId);
       if (!built.creditComplete) {
         details.estimateComplete = false;
         details.incompleteReasons.push(...built.incompleteReasons);
@@ -372,11 +377,16 @@ export async function getVolceapiUsage(apiKey = null, proxyOptions = null, provi
     }
 
     const incompleteWindows = VOLCEAPI_WINDOWS.filter((window) => details.windows[window] && !details.windows[window].creditComplete);
+    const missingModels = [...missingCreditModels].sort();
+    if (missingModels.length) details.missingCreditModels = missingModels;
+    const missingSuffix = missingModels.length
+      ? ` Upstream reported usage but no credit for ${missingModels.join(", ")}.`
+      : "";
     const baseNote = details.estimateComplete
       ? "Credits vs local caps (day 150 / week 450 / month 1000 by default). Token usage is in details — not a quota."
       : incompleteWindows.length
-        ? `Credit estimate incomplete for ${incompleteWindows.join(", ")} — remaining is hidden for those windows until daily tokens and date-effective coefficients are available.`
-        : "Credit estimate incomplete — remaining is hidden until daily tokens and date-effective coefficients are available.";
+        ? `Credit estimate incomplete for ${incompleteWindows.join(", ")} — remaining is hidden for those windows.${missingSuffix}`
+        : `Credit estimate incomplete — remaining is hidden.${missingSuffix}`;
     // Say what actually broke: a bare "incomplete" hides gateway timeouts.
     const note = failureSummary
       ? `${baseNote} Upstream failed ${failed.length}/${requests.length} requests after ${REQUEST_MAX_ATTEMPTS} attempts: ${failureSummary}.`

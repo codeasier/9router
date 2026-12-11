@@ -7,7 +7,7 @@ import {
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
-import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
+import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getSettings } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -25,7 +25,10 @@ import { resolveConnectionProxyConfig, toCredentialProxyFields } from "@/lib/net
 import { LLM_KIND, comboMatchesKinds } from "@/sse/services/modelAllowlist";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
-import { resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
+import { configuredComboProtocols, resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
+import { getModelInfo } from "@/sse/services/model.js";
+import { comboProtocols, modelProtocols, protocolFields } from "@/sse/services/modelProtocols.js";
+import { comboScore, customModelKey, modelScore } from "@/sse/services/modelScores.js";
 import { mergeCustomHeaders } from "../../../../../open-sse/utils/customHeaders.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
@@ -387,7 +390,7 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
   };
 }
 
-function collectComboModels(combos, kindFilter) {
+async function collectComboModels(combos, kindFilter, protocolContext, customModelKeys) {
   const models = [];
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
@@ -402,6 +405,8 @@ function collectComboModels(combos, kindFilter) {
     if (combo.kind === "webSearch" || combo.kind === "webFetch") {
       entry.kind = combo.kind;
     } else {
+      const score = await comboScore(combo, combosByName, getModelInfo, customModelKeys);
+      if (Number.isInteger(score)) entry.capability_score = score;
       const comboCaps = resolveComboCapabilities(combo, combos, comboSeatCapabilities);
       if (comboCaps) entry.capabilities = comboCaps;
       // Keep conservative advertised limits unless the user overrides them.
@@ -409,6 +414,15 @@ function collectComboModels(combos, kindFilter) {
       const { contextWindow, maxOutput } = comboSeatLimits(combo, combosByName);
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
+      // Stored combo properties win over derivation, including when the
+      // routing snapshot is unavailable.
+      const configuredProtocols = configuredComboProtocols(combo);
+      if (configuredProtocols) {
+        Object.assign(entry, protocolFields(configuredProtocols.protocols, configuredProtocols.recommended));
+      } else if (protocolContext) {
+        const protocols = await comboProtocols(combo, combosByName, getModelInfo, protocolContext.settings, protocolContext.connections);
+        Object.assign(entry, protocolFields(protocols));
+      }
     }
     models.push(entry);
   }
@@ -447,24 +461,48 @@ export async function buildModelsList(kindFilter, options = {}) {
     console.log("Could not fetch combos");
   }
 
-  const models = collectComboModels(combos, kindFilter);
+  let protocolContext = null;
+  const hasComboSeats = combos.some((combo) => comboMatchesKinds(combo, kindFilter) &&
+    (!combo.kind || combo.kind === LLM_KIND) && Array.isArray(combo.models) && combo.models.length > 0);
+  if (hasComboSeats || !combosOnly) {
+    try {
+      const [settings, connections] = await Promise.all([getSettings(), getProviderConnections()]);
+      if (settings && Array.isArray(connections)) protocolContext = { settings, connections };
+    } catch {
+      // Protocol fields are optional: do not guess when the routing snapshot is unavailable.
+    }
+  }
+  // A custom model may reuse a known ID without being the canonical model.
+  // If this snapshot cannot be read or resolved, scores remain unknown.
+  let customModels = [];
+  let customModelKeys = null;
+  if (hasComboSeats || !combosOnly) {
+    try {
+      const snapshot = await getCustomModels();
+      if (!Array.isArray(snapshot)) throw new Error("Invalid custom model snapshot");
+      customModels = snapshot;
+      customModelKeys = new Set();
+      for (const custom of customModels) {
+        if (!custom?.providerAlias || !custom?.id) continue;
+        const info = await getModelInfo(`${custom.providerAlias}/${String(custom.id).trim()}`);
+        if (!info?.provider || !info.model) throw new Error("Unresolved custom model");
+        customModelKeys.add(customModelKey(info.provider, info.model));
+      }
+    } catch {
+      customModelKeys = null;
+    }
+  }
+  const models = await collectComboModels(combos, kindFilter, protocolContext, customModelKeys);
   if (combosOnly) {
     return dedupeModels(models);
   }
 
   let connections = [];
   try {
-    connections = await getProviderConnections();
+    connections = protocolContext?.connections || await getProviderConnections();
     connections = connections.filter(c => c.isActive !== false);
   } catch (e) {
     console.log("Could not fetch providers, returning all models");
-  }
-
-  let customModels = [];
-  try {
-    customModels = await getCustomModels();
-  } catch (e) {
-    console.log("Could not fetch custom models");
   }
 
   let modelAliases = {};
@@ -513,6 +551,11 @@ export async function buildModelsList(kindFilter, options = {}) {
           object: "model",
           owned_by: alias,
           capabilities: getCapabilitiesForModel(alias, model.id),
+          ...(modelKind(model) === LLM_KIND && Number.isInteger(modelScore(providerId, model.id, customModelKeys))
+            ? { capability_score: modelScore(providerId, model.id, customModelKeys) } : {}),
+          ...(protocolContext && modelKind(model) === LLM_KIND
+            ? protocolFields(modelProtocols(providerId, model.id, protocolContext.settings, protocolContext.connections))
+            : {}),
         });
       }
     }
@@ -527,11 +570,20 @@ export async function buildModelsList(kindFilter, options = {}) {
       const modelId = String(customModel.id).trim();
       if (!modelId) continue;
 
-      models.push({
+      const entry = {
         id: `${providerAlias}/${modelId}`,
         object: "model",
         owned_by: providerAlias,
-      });
+      };
+      if (protocolContext) {
+        try {
+          const info = await getModelInfo(entry.id);
+          Object.assign(entry, protocolFields(modelProtocols(info?.provider, info?.model, protocolContext.settings, protocolContext.connections)));
+        } catch {
+          // An unresolved custom prefix leaves its protocol unknown.
+        }
+      }
+      models.push(entry);
     }
   } else {
     for (const [providerId, conn] of activeConnectionByProvider.entries()) {
@@ -685,6 +737,9 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
+          const score = kind === LLM_KIND ? modelScore(providerId, modelId, customModelKeys) : undefined;
+          if (Number.isInteger(score)) model.capability_score = score;
+          if (protocolContext) Object.assign(model, protocolFields(modelProtocols(providerId, modelId, protocolContext.settings, protocolContext.connections)));
           let contextWindow = caps?.contextWindow;
           let maxOutput = caps?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial

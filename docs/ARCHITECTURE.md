@@ -551,6 +551,54 @@ Environment variables actively used by code:
 - Outbound proxy: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and lowercase variants
 - Platform/runtime helpers (not app-specific config): `APPDATA`, `NODE_ENV`, `PORT`, `HOSTNAME`
 
+## Model Protocol and Capability Metadata
+
+`GET /v1/models` lists configured LLM combos. When known, a model entry has
+`protocols` and `recommended_protocol`; the latter is always a member of the
+former. The protocol names and inbound endpoints are:
+
+| Protocol | Endpoint |
+| --- | --- |
+| `openai-chat` | `POST /v1/chat/completions` |
+| `openai-responses` | `POST /v1/responses` |
+| `anthropic-messages` | `POST /v1/messages` |
+| `google-generate-content` | `POST /v1beta/models/{id}:generateContent` |
+
+These fields describe formats whose selected upstream format matches the
+incoming format, based on current local configuration and the routing code;
+they do not assert that an upstream account will accept a request. Discovery
+does not probe the upstream. The result accounts for model format guards,
+protocol overrides, active accounts and compatible-node API types. Combo
+results intersect their configured members; capacity-adapter targets and
+fusion judges may route separately and are not included. Cycles, unknown
+targets and empty intersections are omitted. Gemini-family envelope formats such as `antigravity` and `gemini-cli`
+are not advertised as native Gemini wire when they require translation.
+
+A combo's properties may override the published values with
+`capabilities.protocols` (the supported list) and
+`capabilities.recommendedProtocol` (one of that list). Leaving them unset
+derives both values from the members. A manual list overrides the no-translation
+intersection: protocols the members do not natively serve still work through
+translation, but lose the lossless guarantee. The dashboard exposes these fields
+in the Combo properties dialog and shows the automatic list separately.
+
+Missing fields mean **unknown**, not unsupported: clients should use their own
+default. A snapshot can become stale if routing configuration changes. The
+metadata concerns protocol translation, not other gateway transformations,
+availability or losslessness of every request feature.
+
+An optional `capability_score` is an integer from 0 to 100 for relative
+coding/agent capability, not a measure of price, speed, context, protocol, or
+availability. Its dated, limited benchmark snapshot and exact model IDs are in
+`open-sse/providers/capabilityScores.js`; unscored and custom models omit it.
+A combo reports the minimum of all configured members, including nested combos;
+an empty combo, cycle, unresolved or unscored member makes the score unknown.
+Capacity-adapter targets and fusion judges are not included. Missing is unknown,
+not zero; equal scores retain the client's stable response ordering. Clients
+configuring Claude must first filter selected models for an explicit
+`anthropic-messages` in `protocols`, then rank eligible models by score; an
+unknown or incompatible protocol must never be used as an automatic fallback.
+
 ## Known Architectural Notes
 
 1. `usageDb` currently stores under `~/.9router` and does not follow `DATA_DIR`.
