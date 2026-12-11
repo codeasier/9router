@@ -29,7 +29,7 @@ describe("capability scores", () => {
     expect(getCapabilityScore("anthropic/claude-opus-4-6")).toBe(76);
     expect(getCapabilityScore("KIMI-K2.5")).toBe(71);
     expect(getCapabilityScoreInfo("claude-opus-4-6")).toEqual({ score: 76, estimated: false });
-    expect(getCapabilityScoreInfo("glm-5.3")).toEqual({ score: 95, estimated: true });
+    expect(getCapabilityScoreInfo("glm-5.3")).toEqual({ score: 83, estimated: true });
     for (const id of ["claude-opus-4-6-unreleased", "glm-5.5", "unknown", "toString", ""]) {
       expect(getCapabilityScore(id)).toBeUndefined();
     }
@@ -107,10 +107,10 @@ describe("capability scores", () => {
     // Passthrough providers publish no static catalog: the declared ID is the
     // only handle the gateway has, so it is scored but flagged advisory.
     expect(body.data.find((m) => m.id === "glm-5.3")).toMatchObject({
-      capability_score: 95, capability_score_estimated: true,
+      capability_score: 83, capability_score_estimated: true,
     });
     expect(body.data.find((m) => m.id === "zhipu-glm-5.4")).toMatchObject({
-      capability_score: 96, capability_score_estimated: true,
+      capability_score: 84, capability_score_estimated: true,
     });
     // A cross-benchmark estimate is flagged even without a custom registration.
     expect(body.data.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({

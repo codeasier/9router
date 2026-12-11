@@ -29,12 +29,13 @@ const SCORES = Object.freeze({
 });
 
 const ESTIMATED_SCORES = Object.freeze({
-  // Verified 95.4 under mini-SWE-agent; DeepSWE v1.1 66.9, FrontierSWE 78.1,
-  // Terminal-Bench 3.0 28.3.
-  "glm-5.3": 95,
-  // Newer GLM flagship with no Verified row; KingBench 4 33.2/60. One point
-  // above GLM-5.3 as a same-family generation step, not a measured delta.
-  "glm-5.4": 96,
+  // Operator-calibrated on 2026-12-11 (was 95): the published Verified 95.4 /
+  // DeepSWE 66.9 / FrontierSWE 78.1 spread overstates it for this gateway's
+  // routing, so the frontier-tier placement is intentionally lowered.
+  "glm-5.3": 83,
+  // Operator-calibrated on 2026-12-11 (was 96): one point above GLM-5.3 as a
+  // same-family generation step, not a measured delta.
+  "glm-5.4": 84,
   // Flash tier (320B/18B): DeepSWE 63.4, Terminal-Bench 2.1 84.3. Sits above
   // Qwen 3.8 Flash and below Gemini 3.8 Flash, matching both of those suites.
   "glm-5.3-flash": 78,
