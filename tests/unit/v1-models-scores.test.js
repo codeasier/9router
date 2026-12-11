@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getCapabilityScore } from "../../open-sse/providers/capabilityScores.js";
+import { getCapabilityScore, getCapabilityScoreInfo } from "../../open-sse/providers/capabilityScores.js";
 
 const db = vi.hoisted(() => ({
   getCombos: vi.fn(), getComboByName: vi.fn(), getProviderConnections: vi.fn(),
@@ -28,9 +28,21 @@ describe("capability scores", () => {
   it("uses exact canonical IDs and leaves unrecognized models unknown", () => {
     expect(getCapabilityScore("anthropic/claude-opus-4-6")).toBe(76);
     expect(getCapabilityScore("KIMI-K2.5")).toBe(71);
-    for (const id of ["claude-opus-4-6-unreleased", "glm-5.3", "unknown", "toString", ""]) {
+    expect(getCapabilityScoreInfo("claude-opus-4-6")).toEqual({ score: 76, estimated: false });
+    expect(getCapabilityScoreInfo("glm-5.3")).toEqual({ score: 95, estimated: true });
+    for (const id of ["claude-opus-4-6-unreleased", "glm-5.5", "unknown", "toString", ""]) {
       expect(getCapabilityScore(id)).toBeUndefined();
     }
+  });
+
+  it("resolves transport and reasoning variants to their base model", () => {
+    expect(getCapabilityScore("gpt-6.2-sol-parallel")).toBe(95);
+    expect(getCapabilityScore("gpt-6.2-sol[1m]")).toBe(95);
+    expect(getCapabilityScore("gemini-4-hydrogen-medium")).toBe(87);
+    expect(getCapabilityScore("gemini-3.8-flash-high")).toBe(80);
+    // Only strip a suffix when the base is scored; family names keep their own lookup.
+    expect(getCapabilityScore("gemini-4-hydrogen-ultra")).toBeUndefined();
+    expect(getCapabilityScore("glm-5.3-flash")).toBe(78);
   });
 
   it("publishes the minimum across nested combos and resolved aliases on GET", async () => {
@@ -48,22 +60,25 @@ describe("capability scores", () => {
       expect(body.data.find((m) => m.id === "single")).toMatchObject({
         capability_score: 76, protocols: expect.arrayContaining(["anthropic-messages"]),
       });
+      // Measured, non-custom combos carry no estimate flag.
+      for (const entry of body.data) expect(entry).not.toHaveProperty("capability_score_estimated");
       expect(fetch).not.toHaveBeenCalled();
     } finally { fetch.mockRestore(); }
   });
 
-  it("omits scores for unknown, custom, empty, cyclic and non-LLM members", async () => {
+  it("omits scores for unknown, empty, cyclic and non-LLM members", async () => {
     db.getCombos.mockResolvedValue([
       { name: "unknown", models: ["kimi/kimi-k2.5", "kimi/not-scored"] },
       { name: "unknown-provider", models: ["bogus/claude-opus-4-6"] },
-      { name: "custom", models: ["kimi/kimi-k2.5"] },
       { name: "empty", models: [] },
       { name: "cycle1", models: ["cycle2"] }, { name: "cycle2", models: ["cycle1"] },
       { name: "web", kind: "webSearch", models: ["anthropic/claude-opus-4-6"] },
     ]);
-    db.getCustomModels.mockResolvedValue([{ providerAlias: "kimi", id: "kimi-k2.5" }]);
     const body = await (await GET()).json();
-    for (const entry of body.data) expect(entry).not.toHaveProperty("capability_score");
+    for (const entry of body.data) {
+      expect(entry).not.toHaveProperty("capability_score");
+      expect(entry).not.toHaveProperty("capability_score_estimated");
+    }
     const web = await buildModelsList(["webSearch"], { combosOnly: true });
     expect(web[0]).not.toHaveProperty("capability_score");
   });
@@ -75,11 +90,38 @@ describe("capability scores", () => {
     expect(body.data[0]).not.toHaveProperty("capability_score");
   });
 
-  it("does not score a vendor-prefixed ID that collides with a custom model", async () => {
-    db.getCombos.mockResolvedValue([{ name: "custom", models: ["kimi/moonshotai/kimi-k2.5"] }]);
-    db.getCustomModels.mockResolvedValue([{ providerAlias: "kimi", id: "Kimi-K2.5" }]);
+  it("scores a custom model by name and marks it estimated", async () => {
+    db.getCombos.mockResolvedValue([
+      { name: "glm-5.3", models: ["volceapi/glm-5.3"] },
+      { name: "zhipu-glm-5.4", models: ["volceapi/zhipu/glm-5.4"] },
+      { name: "gpt-6.2-sol", models: ["cx/gpt-6.2-sol-parallel"] },
+      { name: "opus", models: ["anthropic/claude-opus-4-6"] },
+      { name: "collision", models: ["kimi/moonshotai/kimi-k2.5"] },
+    ]);
+    db.getCustomModels.mockResolvedValue([
+      { providerAlias: "volceapi", id: "glm-5.3" },
+      { providerAlias: "volceapi", id: "zhipu/glm-5.4" },
+      { providerAlias: "kimi", id: "Kimi-K2.5" },
+    ]);
     const body = await (await GET()).json();
-    expect(body.data[0]).not.toHaveProperty("capability_score");
+    // Passthrough providers publish no static catalog: the declared ID is the
+    // only handle the gateway has, so it is scored but flagged advisory.
+    expect(body.data.find((m) => m.id === "glm-5.3")).toMatchObject({
+      capability_score: 95, capability_score_estimated: true,
+    });
+    expect(body.data.find((m) => m.id === "zhipu-glm-5.4")).toMatchObject({
+      capability_score: 96, capability_score_estimated: true,
+    });
+    // A cross-benchmark estimate is flagged even without a custom registration.
+    expect(body.data.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({
+      capability_score: 95, capability_score_estimated: true,
+    });
+    // A measured catalog model that no custom entry shadows carries no flag.
+    expect(body.data.find((m) => m.id === "opus")).toMatchObject({ capability_score: 76 });
+    expect(body.data.find((m) => m.id === "opus")).not.toHaveProperty("capability_score_estimated");
+    expect(body.data.find((m) => m.id === "collision")).toMatchObject({
+      capability_score: 71, capability_score_estimated: true,
+    });
   });
 
   it("keeps protocol metadata independent of scores for client-side eligibility", async () => {
@@ -95,7 +137,7 @@ describe("capability scores", () => {
     expect(data[1].recommended_protocol).toBe("openai-chat");
   });
 
-  it("scores enabled catalog IDs but excludes explicit custom and non-chat entries", async () => {
+  it("scores enabled catalog IDs and flags custom overrides", async () => {
     db.getProviderConnections.mockResolvedValue([
       { provider: "anthropic", providerSpecificData: { enabledModels: ["claude-opus-4-6", "claude-sonnet-4-5-20250929"] } },
       { provider: "kimi", providerSpecificData: { enabledModels: ["kimi-k2.5"] } },
@@ -104,9 +146,12 @@ describe("capability scores", () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
     try {
       const models = await buildModelsList(["llm"]);
-      expect(models.find((m) => m.id === "anthropic/claude-opus-4-6").capability_score).toBe(76);
-      expect(models.find((m) => m.id === "anthropic/claude-sonnet-4-5-20250929")).not.toHaveProperty("capability_score");
-      expect(models.find((m) => m.id === "kimi/kimi-k2.5").capability_score).toBe(71);
+      expect(models.find((m) => m.id === "anthropic/claude-opus-4-6")).toMatchObject({ capability_score: 76 });
+      expect(models.find((m) => m.id === "anthropic/claude-opus-4-6")).not.toHaveProperty("capability_score_estimated");
+      expect(models.find((m) => m.id === "anthropic/claude-sonnet-4-5-20250929")).toMatchObject({
+        capability_score: 71, capability_score_estimated: true,
+      });
+      expect(models.find((m) => m.id === "kimi/kimi-k2.5")).toMatchObject({ capability_score: 71 });
     } finally { fetch.mockRestore(); }
   });
 

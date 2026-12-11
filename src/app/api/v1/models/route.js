@@ -30,7 +30,7 @@ import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { configuredComboProtocols, resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
 import { getModelInfo } from "@/sse/services/model.js";
 import { comboProtocols, modelProtocols, protocolFields } from "@/sse/services/modelProtocols.js";
-import { comboScore, customModelKey, modelScore } from "@/sse/services/modelScores.js";
+import { comboScoreInfo, customModelKey, modelScoreInfo } from "@/sse/services/modelScores.js";
 import { mergeCustomHeaders } from "../../../../../open-sse/utils/customHeaders.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
@@ -409,8 +409,11 @@ async function collectComboModels(combos, kindFilter, protocolContext, customMod
     if (combo.kind === "webSearch" || combo.kind === "webFetch") {
       entry.kind = combo.kind;
     } else {
-      const score = await comboScore(combo, combosByName, getModelInfo, customModelKeys);
-      if (Number.isInteger(score)) entry.capability_score = score;
+      const score = await comboScoreInfo(combo, combosByName, getModelInfo, customModelKeys);
+      if (score) {
+        entry.capability_score = score.score;
+        if (score.estimated) entry.capability_score_estimated = true;
+      }
       const comboCaps = resolveComboCapabilities(combo, combos, comboSeatCapabilities);
       if (comboCaps) entry.capabilities = comboCaps;
       // Keep conservative advertised limits unless the user overrides them.
@@ -476,8 +479,9 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Protocol fields are optional: do not guess when the routing snapshot is unavailable.
     }
   }
-  // A custom model may reuse a known ID without being the canonical model.
-  // If this snapshot cannot be read or resolved, scores remain unknown.
+  // A custom model may reuse a known ID without being the canonical model, so
+  // its score is reported as an estimate. If this snapshot cannot be read or
+  // resolved, scores remain unknown rather than guessed.
   let customModels = [];
   let customModelKeys = null;
   if (hasComboSeats || !combosOnly) {
@@ -550,13 +554,17 @@ export async function buildModelsList(kindFilter, options = {}) {
       for (const model of providerModels) {
         if (!kindFilter.includes(modelKind(model))) continue;
         if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
+        const score = modelKind(model) === LLM_KIND
+          ? modelScoreInfo(providerId, model.id, customModelKeys)
+          : undefined;
         models.push({
           id: `${alias}/${model.id}`,
           object: "model",
           owned_by: alias,
           capabilities: getCapabilitiesForModel(alias, model.id),
-          ...(modelKind(model) === LLM_KIND && Number.isInteger(modelScore(providerId, model.id, customModelKeys))
-            ? { capability_score: modelScore(providerId, model.id, customModelKeys) } : {}),
+          ...(score
+            ? { capability_score: score.score, ...(score.estimated ? { capability_score_estimated: true } : {}) }
+            : {}),
           ...(protocolContext && modelKind(model) === LLM_KIND
             ? protocolFields(modelProtocols(providerId, model.id, protocolContext.settings, protocolContext.connections))
             : {}),
@@ -747,8 +755,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          const score = kind === LLM_KIND ? modelScore(providerId, modelId, customModelKeys) : undefined;
-          if (Number.isInteger(score)) model.capability_score = score;
+          const score = kind === LLM_KIND ? modelScoreInfo(providerId, modelId, customModelKeys) : undefined;
+          if (score) {
+            model.capability_score = score.score;
+            if (score.estimated) model.capability_score_estimated = true;
+          }
           if (protocolContext) Object.assign(model, protocolFields(modelProtocols(providerId, modelId, protocolContext.settings, protocolContext.connections)));
           let contextWindow = caps?.contextWindow;
           let maxOutput = caps?.maxOutput;

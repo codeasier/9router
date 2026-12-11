@@ -589,10 +589,17 @@ availability or losslessness of every request feature.
 
 An optional `capability_score` is an integer from 0 to 100 for relative
 coding/agent capability, not a measure of price, speed, context, protocol, or
-availability. Its dated, limited benchmark snapshot and exact model IDs are in
-`open-sse/providers/capabilityScores.js`; unscored and custom models omit it.
-A combo reports the minimum of all configured members, including nested combos;
-an empty combo, cycle, unresolved or unscored member makes the score unknown.
+availability. Its dated benchmark snapshot and exact model IDs are in
+`open-sse/providers/capabilityScores.js`; unscored models omit it. Scores come
+in two tiers: measured SWE-bench Verified runs, and cross-benchmark estimates
+for models without a same-harness run. Estimated entries, and custom models
+scored by name, carry `capability_score_estimated: true`. A custom model keeps
+the ID the user declared, and the gateway cannot verify which upstream model it
+points at, so that score is advisory. Transport and reasoning variants
+(`-parallel`, `-high`…, `[1m]`) inherit the base model's score.
+A combo reports the minimum of all configured members, including nested combos,
+and is flagged as estimated when any member is. An empty combo, cycle,
+unresolved or unscored member makes the score unknown.
 Capacity-adapter targets and fusion judges are not included. Missing is unknown,
 not zero; equal scores retain the client's stable response ordering. Clients
 configuring Claude must first filter selected models for an explicit
