@@ -551,7 +551,7 @@ Environment variables actively used by code:
 - Outbound proxy: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and lowercase variants
 - Platform/runtime helpers (not app-specific config): `APPDATA`, `NODE_ENV`, `PORT`, `HOSTNAME`
 
-## Model Protocol Metadata
+## Model Protocol and Capability Metadata
 
 `GET /v1/models` lists configured LLM combos. When known, a model entry has
 `protocols` and `recommended_protocol`; the latter is always a member of the
@@ -586,6 +586,18 @@ Missing fields mean **unknown**, not unsupported: clients should use their own
 default. A snapshot can become stale if routing configuration changes. The
 metadata concerns protocol translation, not other gateway transformations,
 availability or losslessness of every request feature.
+
+An optional `capability_score` is an integer from 0 to 100 for relative
+coding/agent capability, not a measure of price, speed, context, protocol, or
+availability. Its dated, limited benchmark snapshot and exact model IDs are in
+`open-sse/providers/capabilityScores.js`; unscored and custom models omit it.
+A combo reports the minimum of all configured members, including nested combos;
+an empty combo, cycle, unresolved or unscored member makes the score unknown.
+Capacity-adapter targets and fusion judges are not included. Missing is unknown,
+not zero; equal scores retain the client's stable response ordering. Clients
+configuring Claude must first filter selected models for an explicit
+`anthropic-messages` in `protocols`, then rank eligible models by score; an
+unknown or incompatible protocol must never be used as an automatic fallback.
 
 ## Known Architectural Notes
 
