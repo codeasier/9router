@@ -45,6 +45,8 @@ describe("Combo model properties", () => {
     [{ contextWindow: 0 }], [{ contextWindow: 1.5 }], [{ maxOutput: "1000" }],
     [{ vision: "false" }], [{ thinkingLevels: ["invalid"] }], [{ thinkingLevels: "high" }],
     [{ contextWindow: 100, maxOutput: 101 }], [{ unexpected: true }], [[]],
+    [{ capabilityScore: -1 }], [{ capabilityScore: 101 }], [{ capabilityScore: 1.5 }],
+    [{ capabilityScore: "90" }],
   ])("rejects invalid public model properties: %j", (value) => {
     expect(() => normalizeComboCapabilities(value)).toThrow();
   });
@@ -52,6 +54,16 @@ describe("Combo model properties", () => {
   it("normalizes reset and inherited values while retaining explicit empty levels", () => {
     expect(normalizeComboCapabilities(null)).toEqual({});
     expect(normalizeComboCapabilities({ contextWindow: null, vision: false, thinkingLevels: [] })).toEqual({ vision: false, thinkingLevels: [] });
+  });
+
+  it("normalizes a bounded capability score and keeps it out of capabilities", () => {
+    expect(normalizeComboCapabilities({ capabilityScore: 0 })).toEqual({ capabilityScore: 0 });
+    expect(normalizeComboCapabilities({ capabilityScore: 100 })).toEqual({ capabilityScore: 100 });
+    expect(normalizeComboCapabilities({ capabilityScore: null })).toEqual({});
+    const resolved = resolveComboCapabilities({
+      name: "scored", models: ["cx/gpt-5.6-sol"], capabilities: { capabilityScore: 90 },
+    });
+    expect(resolved).not.toHaveProperty("capabilityScore");
   });
 
   it("normalizes manually selected protocols and their recommendation", () => {

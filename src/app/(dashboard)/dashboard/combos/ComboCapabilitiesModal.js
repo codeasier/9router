@@ -61,7 +61,7 @@ export default function ComboCapabilitiesModal({ combo, combos, getCaps, onClose
     setError("");
     try {
       const values = { ...draft };
-      for (const key of ["contextWindow", "maxOutput"]) {
+      for (const key of ["contextWindow", "maxOutput", "capabilityScore"]) {
         if (values[key] === "") delete values[key];
         else if (values[key] !== undefined) values[key] = Number(values[key]);
       }
@@ -117,6 +117,29 @@ export default function ComboCapabilitiesModal({ combo, combos, getCaps, onClose
             Properties published in /v1/models. Auto follows the combo&apos;s member models.
           </p>
         </div>
+
+        <section className="flex flex-col gap-3" aria-label="Capability score">
+          <div>
+            <h3 className="text-sm font-semibold">Capability score</h3>
+            <p className="mt-1 text-xs text-text-muted">
+              Published as <code>capability_score</code> (0–100) in /v1/models and saved with
+              the combo, so later edits need no rebuild.
+            </p>
+          </div>
+          <Input
+            label="Capability score"
+            aria-label="Capability score"
+            type="number"
+            min="0"
+            max="100"
+            step="1"
+            value={draft.capabilityScore ?? ""}
+            onChange={(e) => patch("capabilityScore", e.target.value)}
+            placeholder="Auto"
+            hint="Leave empty to derive the minimum across the combo's members."
+            disabled={saving}
+          />
+        </section>
 
         <section className="flex flex-col gap-3" aria-label="Token limits">
           <h3 className="text-sm font-semibold">Token limits</h3>

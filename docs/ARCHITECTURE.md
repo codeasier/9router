@@ -598,8 +598,12 @@ the ID the user declared, and the gateway cannot verify which upstream model it
 points at, so that score is advisory. Transport and reasoning variants
 (`-parallel`, `-high`…, `[1m]`) inherit the base model's score.
 A combo reports the minimum of all configured members, including nested combos,
-and is flagged as estimated when any member is. An empty combo, cycle,
-unresolved or unscored member makes the score unknown.
+and is flagged as estimated when any member is. A combo may instead set
+`capabilities.capabilityScore` (0-100); that declared value wins over the derived
+minimum, is still published as an estimate, and is not repeated inside the
+published `capabilities` object. The property is stored with the combo, so
+recalibration does not require a rebuild. An empty combo, cycle, unresolved or
+unscored member makes the score unknown.
 Capacity-adapter targets and fusion judges are not included. Missing is unknown,
 not zero; equal scores retain the client's stable response ordering. Clients
 configuring Claude must first filter selected models for an explicit

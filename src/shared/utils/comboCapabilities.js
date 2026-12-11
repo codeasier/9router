@@ -38,6 +38,9 @@ const BOOLEAN_FIELDS = new Set([
 ].map(({ key }) => key));
 const LIMIT_FIELDS = new Set(["contextWindow", "maxOutput"]);
 const PROTOCOL_META_FIELDS = new Set(["protocols", "recommendedProtocol"]);
+// Explicit capability score override, published as top-level `capability_score`.
+// Null/absent keeps the derived (member minimum) behaviour.
+const SCORE_FIELD = "capabilityScore";
 
 // A sparse override: absent/null fields inherit member metadata. Replacing this
 // object with {} restores automatic aggregation without altering combo members.
@@ -48,7 +51,7 @@ export function normalizeComboCapabilities(value) {
   }
   const result = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!BOOLEAN_FIELDS.has(key) && !LIMIT_FIELDS.has(key) && key !== "thinkingLevels" && !PROTOCOL_META_FIELDS.has(key)) {
+    if (!BOOLEAN_FIELDS.has(key) && !LIMIT_FIELDS.has(key) && key !== SCORE_FIELD && key !== "thinkingLevels" && !PROTOCOL_META_FIELDS.has(key)) {
       throw new Error(`Unknown combo capability: ${key}`);
     }
     if (entry == null) continue;
@@ -69,6 +72,11 @@ export function normalizeComboCapabilities(value) {
     } else if (LIMIT_FIELDS.has(key)) {
       if (!Number.isSafeInteger(entry) || entry <= 0) {
         throw new Error(`${key} must be a positive integer (tokens)`);
+      }
+      result[key] = entry;
+    } else if (key === SCORE_FIELD) {
+      if (!Number.isSafeInteger(entry) || entry < 0 || entry > 100) {
+        throw new Error(`${key} must be an integer from 0 to 100`);
       }
       result[key] = entry;
     } else {
@@ -119,6 +127,8 @@ export function resolveComboCapabilities(combo, combos = [], resolveCaps = null,
   const capabilityOverride = { ...(combo.capabilities || {}) };
   delete capabilityOverride.protocols;
   delete capabilityOverride.recommendedProtocol;
+  // Published as top-level capability_score, not inside `capabilities`.
+  delete capabilityOverride.capabilityScore;
   if (!inherited && Object.keys(capabilityOverride).length === 0) return null;
 
   const primary = combo.models?.[0];

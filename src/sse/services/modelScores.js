@@ -35,6 +35,13 @@ export function modelScore(provider, model, customModels) {
 export async function comboScoreInfo(combo, combosByName, resolveModel, customModels, visiting = new Set()) {
   if (!combo || typeof combo.name !== "string" || visiting.has(combo.name) ||
       (combo.kind && combo.kind !== "llm") || !Array.isArray(combo.models) || !combo.models.length) return undefined;
+  // An explicit combo property wins over the member minimum. It is declared by
+  // the operator rather than measured, so it stays flagged as an estimate.
+  // Stored data is re-validated here because the DB may predate the schema.
+  const configured = combo.capabilities?.capabilityScore;
+  if (Number.isInteger(configured) && configured >= 0 && configured <= 100) {
+    return { score: configured, estimated: true };
+  }
   visiting.add(combo.name);
   try {
     let minimum = Infinity;

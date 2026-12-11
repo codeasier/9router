@@ -124,6 +124,25 @@ describe("capability scores", () => {
     });
   });
 
+  it("publishes an explicit combo score over the derived minimum", async () => {
+    db.getCombos.mockResolvedValue([
+      { name: "inner", models: ["anthropic/claude-opus-4-6"], capabilities: { capabilityScore: 90 } },
+      { name: "outer", models: ["inner"] },
+      { name: "outer-with-weak-seat", models: ["inner", "kimi/kimi-k2.5"] },
+      { name: "auto", models: ["anthropic/claude-opus-4-6"] },
+    ]);
+    const body = await (await GET()).json();
+    expect(body.data.find((m) => m.id === "inner")).toMatchObject({
+      capability_score: 90, capability_score_estimated: true,
+    });
+    // The override is published at top level, never inside `capabilities`.
+    expect(body.data.find((m) => m.id === "inner").capabilities).not.toHaveProperty("capabilityScore");
+    // Parent combos keep the worst-case rule, including a nested override.
+    expect(body.data.find((m) => m.id === "outer").capability_score).toBe(90);
+    expect(body.data.find((m) => m.id === "outer-with-weak-seat").capability_score).toBe(71);
+    expect(body.data.find((m) => m.id === "auto").capability_score).toBe(76);
+  });
+
   it("keeps protocol metadata independent of scores for client-side eligibility", async () => {
     db.getCombos.mockResolvedValue([
       { name: "a", models: ["anthropic/claude-opus-4-5"], capabilities: { protocols: ["openai-chat"] } },
