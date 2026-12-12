@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/lib/localDb", () => ({
@@ -46,7 +46,7 @@ function createHarness() {
     getActiveAttempt: vi.fn(async (accountIdentity) => activeAttempts.get(accountIdentity) || null),
     getLatestAttempt: vi.fn(async (accountIdentity, creditFingerprint) =>
       [...attempts].reverse().find((attempt) =>
-        attempt.accountIdentity === accountIdentity && attempt.creditFingerprint === creditFingerprint
+        attempt.accountIdentity === accountIdentity && (creditFingerprint === undefined || attempt.creditFingerprint === creditFingerprint)
       ) || null
     ),
     createAttempt: vi.fn(async (attempt) => {
@@ -82,9 +82,55 @@ describe("Codex reset-credit server service", () => {
   let service;
 
   beforeEach(async () => {
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", "primary");
+    vi.stubEnv("CODEX_RESET_FEISHU_WEBHOOK", "");
     vi.resetModules();
     delete global.__codexResetCreditService;
     service = await import("../../src/shared/services/codexResetCreditAutoUse.js");
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["used", "unused"])("reviews a timeout as %s without replaying the request", async (decision) => {
+    const { deps } = createHarness();
+    deps.consumeResetCredit.mockRejectedValueOnce(new Error("timeout"));
+    await service.useCodexResetCredit(connection(), {}, deps);
+    const { lastAttempt } = await service.getCodexResetCreditInventory(connection(), deps);
+    expect(lastAttempt).toMatchObject({ status: "unknown", canReview: true });
+    expect(lastAttempt).not.toHaveProperty("redeemRequestId");
+    expect(lastAttempt).not.toHaveProperty("result");
+    const review = { ...lastAttempt, decision };
+    for (const change of [{ id: "old" }, { updatedAt: "old" }, { status: "planned" }]) {
+      expect((await service.reviewCodexResetAttempt(connection(), { ...review, ...change }, deps)).state).toBe("conflict");
+    }
+    expect(await service.reviewCodexResetAttempt(connection(), review, deps)).toMatchObject({
+      state: "reviewed", attempt: { canReview: false, cooldownUntil: "2026-07-31T12:30:00.000Z" },
+    });
+    expect((await service.reviewCodexResetAttempt(connection(), review, deps)).state).toBe("conflict");
+    expect(deps.consumeResetCredit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps fresh in-flight attempts locked and limits stale recovery to primary", async () => {
+    const { deps } = createHarness();
+    const attempt = { id: "inflight", updatedAt: "2026-07-31T12:00:00.000Z", status: "dispatching", accountIdentity: "workspace-1" };
+    await deps.createAttempt(attempt);
+    const review = { ...attempt, decision: "used" };
+    expect((await service.reviewCodexResetAttempt(connection(), review, deps)).state).toBe("conflict");
+    deps.now = () => Date.parse("2026-07-31T12:05:00.000Z");
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", "monitor");
+    expect((await service.reviewCodexResetAttempt(connection(), review, deps)).state).toBe("monitor_only");
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", "primary");
+    expect((await service.reviewCodexResetAttempt(connection(), review, deps)).state).toBe("reviewed");
+    expect(deps.consumeResetCredit).not.toHaveBeenCalled();
+  });
+
+  it("defaults to monitoring even when auto-use was previously enabled", async () => {
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", undefined);
+    const { deps } = createHarness();
+    await service.runCodexResetCreditAutoUseTick(deps);
+    expect(deps.getSettings).not.toHaveBeenCalled();
+    expect(await service.useCodexResetCredit(connection(), {}, deps)).toMatchObject({ state: "monitor_only" });
+    expect(deps.consumeResetCredit).not.toHaveBeenCalled();
   });
 
   it("runs from server settings and groups duplicate connections by canonical account", async () => {
@@ -107,7 +153,7 @@ describe("Codex reset-credit server service", () => {
     ]);
   });
 
-  it("persists an ambiguous dispatch and reuses its redeem id after restart", async () => {
+  it("only reconciles an ambiguous dispatch after restart, even with stale inventory", async () => {
     const harness = createHarness();
     harness.deps.consumeResetCredit
       .mockRejectedValueOnce(new Error("request timed out"))
@@ -128,8 +174,12 @@ describe("Codex reset-credit server service", () => {
       harness.deps,
       { locks: new Map() },
     );
-    expect(second.state).toBe("confirmed");
-    expect(harness.deps.consumeResetCredit.mock.calls.map((call) => call[1])).toEqual(["redeem-1", "redeem-1"]);
+    expect(second.state).toBe("unknown");
+    harness.deps.getResetCredits.mockResolvedValue({ availableCount: 0, credits: [] });
+    expect((await service.useCodexResetCredit(connection(), {}, harness.deps)).state).toBe("unknown");
+    harness.deps.getResetCredits.mockResolvedValue({ availableCount: 0, credits: [{ ...dueCredit, status: "redeemed" }] });
+    expect((await service.useCodexResetCredit(connection(), {}, harness.deps)).state).toBe("confirmed");
+    expect(harness.deps.consumeResetCredit).toHaveBeenCalledTimes(1);
     expect(harness.attempts).toHaveLength(1);
   });
 
@@ -155,7 +205,7 @@ describe("Codex reset-credit server service", () => {
     expect(harness.attempts).toHaveLength(1);
   });
 
-  it("keeps an authorization failure recoverable under the same redeem id", async () => {
+  it("allows a fresh attempt after an explicit authorization refusal", async () => {
     const harness = createHarness();
     harness.deps.consumeResetCredit
       .mockResolvedValueOnce({ ok: false, status: 401, code: "token_expired", message: "Unauthorized" })
@@ -176,8 +226,8 @@ describe("Codex reset-credit server service", () => {
 
     expect(first.state).toBe("auth_required");
     expect(second.state).toBe("confirmed");
-    expect(harness.deps.consumeResetCredit.mock.calls.map((call) => call[1])).toEqual(["redeem-1", "redeem-1"]);
-    expect(harness.attempts).toHaveLength(1);
+    expect(harness.deps.consumeResetCredit.mock.calls.map((call) => call[1])).toEqual(["redeem-1", "redeem-2"]);
+    expect(harness.attempts).toHaveLength(2);
   });
 
   it("does not treat an expired credit response as an auth failure", async () => {
@@ -200,7 +250,7 @@ describe("Codex reset-credit server service", () => {
     expect(harness.deps.refreshAndUpdateCredentials).not.toHaveBeenCalled();
   });
 
-  it("releases a missing unresolved credit after the reconciliation deadline", async () => {
+  it("does not unlock an unresolved account based on elapsed time", async () => {
     const harness = createHarness();
     harness.deps.consumeResetCredit.mockRejectedValueOnce(new Error("connection reset"));
     await service.useCodexResetCredit(connection(), { auto: true, thresholdMinutes: 10 }, harness.deps, { locks: new Map() });
@@ -214,8 +264,8 @@ describe("Codex reset-credit server service", () => {
       { locks: new Map() },
     );
 
-    expect(result.state).toBe("expired_unresolved");
-    expect(result.result.reason).toBe("missing_credit_reconciliation_timed_out");
+    expect(result.state).toBe("unknown");
+    expect(harness.getActive()).toBeTruthy();
     expect(harness.deps.consumeResetCredit).toHaveBeenCalledTimes(1);
   });
 
@@ -235,6 +285,17 @@ describe("Codex reset-credit server service", () => {
     expect(reconciled.state).toBe("unknown");
     expect(harness.deps.consumeResetCredit).toHaveBeenCalledTimes(1);
     expect(harness.attempts).toHaveLength(1);
+  });
+
+  it("does not dispatch a competing worker's attempt or a new credit during cooldown", async () => {
+    const { deps } = createHarness();
+    deps.createAttempt.mockResolvedValueOnce({ id: "winner", status: "dispatching" })
+      .mockResolvedValueOnce({ id: "winner", status: "confirmed", updatedAt: "2026-07-31T11:59:00Z" });
+    expect((await service.useCodexResetCredit(connection(), {}, deps)).state).toBe("unknown");
+    expect(await service.useCodexResetCredit(connection(), { auto: true, thresholdMinutes: 5 }, deps))
+      .toMatchObject({ state: "cooldown", retryAt: "2026-07-31T12:29:00.000Z" });
+    expect(deps.createAttempt).toHaveBeenCalledWith(expect.anything(), 1800000);
+    expect(deps.consumeResetCredit).not.toHaveBeenCalled();
   });
 
   it("does not auto-run without a stable Codex account identity", async () => {

@@ -12,7 +12,7 @@ const SETTINGS_RESPONSE_HEADERS = {
 };
 
 // Secrets must never be mass-assigned from request body (CWE-915)
-const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"];
+const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "codexResetExecutor"];
 const CODEX_RESET_AUTO_USE_KEYS = ["codexResetCreditAutoUseMinutes", "codexBackupResetCreditAutoUseMinutes"];
 const QUOTA_AUTO_PING_KEYS = ["claudeAutoPing", "codexAutoPing", "codexBackupAutoPing"];
 
@@ -29,6 +29,7 @@ function assignResetAutoUseMinutes(body, key) {
 export async function GET() {
   try {
     const settings = await getSettings();
+    const { isCodexResetExecutor } = await import("@/shared/services/codexResetCreditAutoUse");
     const { password, oidcClientSecret, ...safeSettings } = settings;
     safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
     
@@ -39,6 +40,7 @@ export async function GET() {
       ...safeSettings, 
       enableRequestLogs,
       enableTranslator,
+      codexResetExecutor: isCodexResetExecutor(),
       hasPassword: !!password
     }, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {

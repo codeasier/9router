@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Features
+- **Codex reset credits**: the quota page can use the earliest-expiring credit automatically before it expires (5 minutes by default, per provider pool). Redemption is at-most-once: each attempt persists its `redeem_request_id`, the consume POST is single-dispatch (no hidden transport retries, redirects or proxy fallback), an unresolved outcome pauses the account until the same attempt is reconciled, every confirmation starts a 30-minute account cooldown, and `CODEX_RESET_CREDIT_ROLE=primary|monitor` keeps manual use and the scheduler read-only unless a server is explicitly primary. Optional Feishu notifications report consumed, unresolved and failed attempts.
 - **OpenAI Codex (Backup)**: add provider `codex-backup` with public model ids `cx-new/...`. OAuth, usage quotas and pricing match OpenAI Codex. Connections and API-key budgets are separate from `codex`. Auto-ping and reset-credit auto-use have their own settings, so enabling them on one provider does not spend the other account.
 - **Trae**: load each account's model list from the IDE directory when the provider page, combo picker, CLI tools or `/v1/models` asks for it. The handwritten rows stay only as the fallback when that directory returns nothing.
 - **Trae**: show the three providers as Trae, Trae (Global) and Trae (Enterprise). Simplified Chinese shows Trae, Trae（国际版） and Trae（企业版）.

@@ -7,12 +7,21 @@ import { findExpiringCodexResetCredit } from "@/shared/services/codexResetCredit
 
 describe("Codex reset credit auto-use helpers", () => {
   it("normalizes the browser threshold", () => {
-    expect(DEFAULT_CODEX_RESET_AUTO_USE_MINUTES).toBe(10);
+    expect(DEFAULT_CODEX_RESET_AUTO_USE_MINUTES).toBe(5);
     expect(normalizeCodexResetAutoUseMinutes(null)).toBe(0);
     expect(normalizeCodexResetAutoUseMinutes("10")).toBe(10);
     expect(normalizeCodexResetAutoUseMinutes("1.6")).toBe(2);
     expect(normalizeCodexResetAutoUseMinutes("0")).toBe(0);
     expect(normalizeCodexResetAutoUseMinutes("20000")).toBe(10080);
+  });
+
+  it("includes exactly five minutes before expiry but excludes one millisecond earlier", () => {
+    const now = Date.parse("2026-07-26T00:00:00Z");
+    const credit = { status: "available", expiresAt: "2026-07-26T00:05:00Z" };
+    const result = { availableCount: 1, credits: [credit] };
+
+    expect(findExpiringCodexResetCredit(result, DEFAULT_CODEX_RESET_AUTO_USE_MINUTES, now)).toMatchObject(credit);
+    expect(findExpiringCodexResetCredit(result, DEFAULT_CODEX_RESET_AUTO_USE_MINUTES, now - 1)).toBeNull();
   });
 
   it("selects the earliest future available credit inside the threshold", () => {

@@ -45,6 +45,19 @@ export function isStaleSocketError(error) {
 let undiciFetch = null;
 async function rawFetch(url, options) {
   undiciFetch ??= (await import("undici")).fetch;
+  if (options.singleDispatch === true) {
+    // Fetch can redispatch internally (e.g. HTTP 421) even with redirects disabled.
+    const agent = options.dispatcher ?? await getDirectDispatcher();
+    let dispatched = false;
+    const dispatcher = {
+      dispatch(request, handler) {
+        if (dispatched) throw new Error("[ProxyFetch] Request replay blocked");
+        dispatched = true;
+        return agent.dispatch({ ...request, idempotent: false }, handler);
+      },
+    };
+    return undiciFetch(url, { ...options, dispatcher });
+  }
   return undiciFetch(url, options);
 }
 
@@ -432,6 +445,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
     throwIfTerminalTransportError(options.signal, err);
+    if (options.singleDispatch === true) throw err;
     const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
     if (!isStrictSsl && isTlsCertError(err)) {
       if (!isBodyReplaySafe(options.body)) {
@@ -539,6 +553,7 @@ export function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
 async function proxyAwareFetchImpl(url, options, proxyOptions) {
   throwIfAborted(options.signal);
+  if (options.singleDispatch === true) options = { ...options, redirect: "error" };
   // Keep the spoofed Claude Code version current (new models require a minimum CLI version).
   // Refresh in the background: the request uses the version already known, so an
   // unreachable npm registry can never add latency to the chat path.
@@ -598,6 +613,7 @@ async function proxyAwareFetchImpl(url, options, proxyOptions) {
         if (proxyOptions?.strictProxy === true) {
           throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`, { cause: proxyError });
         }
+        if (options.singleDispatch === true) throw proxyError;
         console.warn(`[ProxyFetch] Proxy failed, falling back to direct bypass: ${proxyError.message}`);
       }
     }
@@ -609,6 +625,7 @@ async function proxyAwareFetchImpl(url, options, proxyOptions) {
       if (realIP) return await createBypassRequest(parsedUrl, realIP, options);
     } catch (error) {
       throwIfTerminalTransportError(options.signal, error);
+      if (options.singleDispatch === true) throw error;
       console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);
     }
   }
@@ -622,6 +639,7 @@ async function proxyAwareFetchImpl(url, options, proxyOptions) {
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`, { cause: proxyError });
       }
+      if (options.singleDispatch === true) throw proxyError;
       console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
       return fetchWithTlsFallback(url, options, null, forceFreshSocket);
     }

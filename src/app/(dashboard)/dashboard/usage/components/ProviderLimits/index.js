@@ -294,6 +294,54 @@ function ProviderQuotaGroup({ provider, accountCount, lowestRemaining, collapsed
   );
 }
 
+function ResetAttemptReview({ attempt, connectionId, onReviewed, onRefresh }) {
+  const [decision, setDecision] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function confirm() {
+    if (!decision || busy) return;
+    setBusy(true);
+    try {
+      const { id, updatedAt, status } = attempt;
+      const response = await fetch(`/api/usage/${connectionId}/codex-reset-credits`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, updatedAt, status, decision, verified: true }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.attempt) throw new Error(result.error || result.message || "Refresh to verify the outcome.");
+      onReviewed(result.attempt);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="mb-4 space-y-2 rounded-xl border border-primary/20 p-3 text-sm">
+      <div className="flex flex-wrap justify-between gap-2">
+        <strong>Reset #{attempt.id.slice(0, 8)} · {attempt.status.replaceAll("_", " ")}</strong>
+        <button type="button" disabled={busy} className="text-primary" onClick={onRefresh}>Refresh details</button>
+      </div>
+      <p>Requested {new Date(attempt.createdAt).toLocaleString()} · {attempt.availableCountBefore} available before reset</p>
+      {attempt.cooldownUntil && <p role="status">Resets paused until {new Date(attempt.cooldownUntil).toLocaleString()}.</p>}
+      {attempt.canReview && (
+        <>
+          <p>Resets paused. Check the upstream account first. If unsure, leave this unresolved. Either decision starts a 30-minute cooldown without using a credit.</p>
+          <div className="flex flex-wrap gap-2">
+            <select aria-label="Verified reset outcome" className="rounded border bg-transparent p-1" value={decision} disabled={busy} onChange={event => setDecision(event.target.value)}>
+              <option value="">Select verified outcome…</option>
+              <option value="used">Credit was used</option>
+              <option value="unused">Credit was not used</option>
+            </select>
+            <button type="button" disabled={busy || !decision || !!error} onClick={confirm} className="rounded bg-primary px-3 py-1 text-white disabled:opacity-50">Confirm review</button>
+          </div>
+          {error && <p role="alert">{error} Refresh details before continuing.</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function ProviderLimits() {
   const { copied, copy } = useCopyToClipboard();
   const searchParams = useSearchParams();
@@ -306,6 +354,7 @@ export default function ProviderLimits() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [autoPingConfigs, setAutoPingConfigs] = useState({ claude: {}, codex: {}, "codex-backup": {} });
   const [scheduleConnection, setScheduleConnection] = useState(null);
+  const [codexResetExecutor, setCodexResetExecutor] = useState(false);
   const [resetAutoUseMinutesByProvider, setResetAutoUseMinutesByProvider] = useState(EMPTY_RESET_AUTO_USE_MINUTES);
   const [resetAutoUseInputByProvider, setResetAutoUseInputByProvider] = useState(defaultResetAutoUseInput);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -338,7 +387,7 @@ export default function ProviderLimits() {
     ? (resetAutoUseMinutesByProvider[resetAutoUseProvider] || 0)
     : 0;
   const codexResetAutoUseInput = resetAutoUseProvider
-    ? (resetAutoUseInputByProvider[resetAutoUseProvider] || String(DEFAULT_CODEX_RESET_AUTO_USE_MINUTES))
+    ? (resetAutoUseInputByProvider[resetAutoUseProvider] ?? String(DEFAULT_CODEX_RESET_AUTO_USE_MINUTES))
     : String(DEFAULT_CODEX_RESET_AUTO_USE_MINUTES);
   // Wrapper: keeps URL in sync with the selected provider so the view can be
   // bookmarked. Replaces the URL without adding to browser history.
@@ -559,7 +608,7 @@ export default function ProviderLimits() {
 
   const handleResetCodexLimit = useCallback(
     async (connectionId, provider) => {
-      if ((!isCodexFamilyProvider(provider) && provider !== "claude") || resettingLimitId) return;
+      if (resettingLimitId || (provider !== "claude" && (!isCodexFamilyProvider(provider) || !codexResetExecutor))) return;
 
       setResettingLimitId(connectionId);
       setErrors((prev) => ({ ...prev, [connectionId]: null }));
@@ -586,7 +635,7 @@ export default function ProviderLimits() {
         setResettingLimitId(null);
       }
     },
-    [fetchQuota, resettingLimitId, quotaData],
+    [fetchQuota, resettingLimitId, quotaData, codexResetExecutor],
   );
 
   // Claude grants already arrive with the usage read; no extra fetch
@@ -608,9 +657,11 @@ export default function ProviderLimits() {
         const bTime = b.expiresAt ? new Date(b.expiresAt).getTime() : Number.POSITIVE_INFINITY;
         return aTime - bTime;
       });
-      setResetCreditsState({ connection, loading: false, error: null, data: { ...result, credits } });
+      setResetCreditsState(current => current?.connection.id === connection.id
+        ? { connection, loading: false, error: null, data: { ...result, credits } } : current);
     } catch (error) {
-      setResetCreditsState({ connection, loading: false, error: error.message || "Failed to load Codex reset credits", data: null });
+      setResetCreditsState(current => current?.connection.id === connection.id
+        ? { connection, loading: false, error: error.message || "Failed to load Codex reset credits", data: null } : current);
     }
   }, []);
 
@@ -816,6 +867,7 @@ export default function ProviderLimits() {
           "codex-backup": s?.codexBackupAutoPing || {},
         });
         setQuotaVisibility(s?.quotaVisibility || {});
+        setCodexResetExecutor(s?.codexResetExecutor === true);
         const codexMinutes = normalizeCodexResetAutoUseMinutes(s?.codexResetCreditAutoUseMinutes);
         const backupMinutes = normalizeCodexResetAutoUseMinutes(s?.codexBackupResetCreditAutoUseMinutes);
         setResetAutoUseMinutesByProvider({ codex: codexMinutes, "codex-backup": backupMinutes });
@@ -828,6 +880,7 @@ export default function ProviderLimits() {
   }, []);
 
   const updateCodexResetAutoUse = useCallback(async (provider, minutes) => {
+    if (!codexResetExecutor) return;
     const settingsKey = codexResetAutoUseSettingsKey(provider);
     const normalized = normalizeCodexResetAutoUseMinutes(minutes);
     const previous = resetAutoUseMinutesByProvider[provider] || 0;
@@ -843,7 +896,7 @@ export default function ProviderLimits() {
       console.error("Error updating Codex reset-credit auto-use:", error);
       setResetAutoUseMinutesByProvider((current) => ({ ...current, [provider]: previous }));
     }
-  }, [resetAutoUseMinutesByProvider]);
+  }, [codexResetExecutor, resetAutoUseMinutesByProvider]);
 
   const handleSaveAutoPing = useCallback(async (connectionId, provider, { reactive, schedule }) => {
     const settingsKey = AUTO_PING_SETTINGS_KEYS[provider];
@@ -1104,6 +1157,7 @@ export default function ProviderLimits() {
       deletingId={deletingId}
       togglingId={togglingId}
       resettingLimitId={resettingLimitId}
+      codexResetExecutor={codexResetExecutor}
       onResetConfirm={setResetConfirmState}
       onViewCodexResetCredits={handleViewCodexResetCredits}
       onViewClaudeResets={handleViewClaudeResets}
@@ -1314,10 +1368,12 @@ export default function ProviderLimits() {
                 ))}
               </select>
               <div
-                className={`flex h-8 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${codexResetAutoUseMinutes > 0 ? "border-primary/30 bg-primary/5 text-primary" : "border-black/10 text-text-muted dark:border-white/10"}`}
+                className={`flex min-h-8 flex-wrap items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${codexResetAutoUseMinutes > 0 ? "border-primary/30 bg-primary/5 text-primary" : "border-black/10 text-text-muted dark:border-white/10"}`}
                 title="Server-side protection that uses the earliest-expiring Codex reset credit before it expires"
               >
+                {!codexResetExecutor && <span>Monitor · Read-only</span>}
                 <button
+                  disabled={!codexResetExecutor}
                   type="button"
                   onClick={() => {
                     if (codexResetAutoUseMinutes > 0) {
@@ -1336,32 +1392,33 @@ export default function ProviderLimits() {
                   <span className="material-symbols-outlined text-[15px]">
                     {codexResetAutoUseMinutes > 0 ? "autoplay" : "motion_photos_off"}
                   </span>
-                  <span className="hidden lg:inline">Auto-use reset</span>
+                  <span>Auto-use reset: {codexResetAutoUseMinutes > 0 ? "On" : "Off"}</span>
                 </button>
-                {codexResetAutoUseMinutes > 0 && (
-                  <label className="flex items-center gap-1 border-l border-primary/20 pl-1">
-                    <input
-                      type="number"
-                      min="1"
-                      max="10080"
-                      step="1"
-                      value={codexResetAutoUseInput}
-                      onChange={(event) => setResetAutoUseInputByProvider((current) => ({
-                        ...current,
-                        [providerFilter]: event.target.value,
-                      }))}
-                      onBlur={() => {
-                        const minutes = normalizeCodexResetAutoUseMinutes(codexResetAutoUseInput)
-                          || DEFAULT_CODEX_RESET_AUTO_USE_MINUTES;
-                        setResetAutoUseInputByProvider((current) => ({ ...current, [providerFilter]: String(minutes) }));
+                <label className="flex items-center gap-1 border-l border-primary/20 pl-1">
+                  <input
+                    type="number"
+                    min="1"
+                    max="10080"
+                    step="1"
+                    value={codexResetAutoUseInput}
+                    disabled={!codexResetExecutor}
+                    onChange={(event) => setResetAutoUseInputByProvider((current) => ({
+                      ...current,
+                      [providerFilter]: event.target.value,
+                    }))}
+                    onBlur={() => {
+                      const minutes = normalizeCodexResetAutoUseMinutes(codexResetAutoUseInput)
+                        || DEFAULT_CODEX_RESET_AUTO_USE_MINUTES;
+                      setResetAutoUseInputByProvider((current) => ({ ...current, [providerFilter]: String(minutes) }));
+                      if (codexResetAutoUseMinutes > 0 && minutes !== codexResetAutoUseMinutes) {
                         updateCodexResetAutoUse(providerFilter, minutes);
-                      }}
-                      className="h-6 w-12 rounded border border-primary/20 bg-transparent px-1 text-right text-xs tabular-nums outline-none"
-                      aria-label="Minutes before Codex reset credit expiry"
-                    />
-                    <span>min</span>
-                  </label>
-                )}
+                      }
+                    }}
+                    className="h-6 w-12 rounded border border-primary/20 bg-transparent px-1 text-right text-xs tabular-nums outline-none"
+                    aria-label="Minutes before Codex reset credit expiry"
+                  />
+                  <span>min before expiry</span>
+                </label>
               </div>
             </>
           )}
@@ -1680,6 +1737,16 @@ export default function ProviderLimits() {
             </div>
 
             <div className="max-h-[70vh] overflow-auto p-4">
+              {codexResetExecutor && resetCreditsState.data?.lastAttempt && (
+                <ResetAttemptReview
+                  key={`${resetCreditsState.connection.id}:${resetCreditsState.data.lastAttempt.id}`}
+                  connectionId={resetCreditsState.connection.id}
+                  attempt={resetCreditsState.data.lastAttempt}
+                  onRefresh={() => handleViewCodexResetCredits(resetCreditsState.connection)}
+                  onReviewed={lastAttempt => setResetCreditsState(current => current === resetCreditsState
+                    ? { ...current, data: { ...current.data, lastAttempt } } : current)}
+                />
+              )}
               {resetCreditsState.loading ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-sm text-text-muted">
                   <span className="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>

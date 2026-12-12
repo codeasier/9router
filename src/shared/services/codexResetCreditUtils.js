@@ -1,4 +1,4 @@
-export const DEFAULT_CODEX_RESET_AUTO_USE_MINUTES = 10;
+export const DEFAULT_CODEX_RESET_AUTO_USE_MINUTES = 5;
 export const MAX_CODEX_RESET_AUTO_USE_MINUTES = 10080;
 
 export function normalizeCodexResetAutoUseMinutes(value) {

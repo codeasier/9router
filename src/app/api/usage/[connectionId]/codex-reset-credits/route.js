@@ -4,8 +4,9 @@ import { getProviderConnectionById, updateProviderConnection } from "@/lib/local
 import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import {
   getCodexResetCreditInventory,
+  reviewCodexResetAttempt,
   MAX_CODEX_RESET_AUTO_USE_MINUTES,
-  useCodexResetCredit,
+  useCodexResetCredit as consumeResetCredit,
 } from "@/shared/services/codexResetCreditAutoUse";
 import { isCodexFamilyProvider } from "open-sse/providers/codexFamily.js";
 
@@ -51,6 +52,24 @@ function responseForUse(outcome) {
       message: "No Codex reset credits available.",
     }, { status: 409 });
   }
+  if (outcome.state === "monitor_only") {
+    return Response.json({
+      code: outcome.state, reset: false,
+      message: "Codex reset credits are read-only on this monitor. Use the primary server.",
+    }, { status: 403 });
+  }
+  if (outcome.state === "cooldown") {
+    return Response.json({
+      code: outcome.state, reset: false, retryAt: outcome.retryAt,
+      message: `Codex reset is on cooldown. Try again at ${outcome.retryAt}.`,
+    }, { status: 409 });
+  }
+  if (outcome.state === "unstable_identity" && !outcome.auto) {
+    return Response.json({
+      code: outcome.state, reset: false, auto: false,
+      message: "A stable Codex workspace or account ID is required to use a reset credit.",
+    }, { status: 409 });
+  }
   if (["not_due", "unstable_identity", "already_consumed", "disabled"].includes(outcome.state)) {
     return Response.json({ code: outcome.state, reset: false, auto: outcome.auto === true });
   }
@@ -67,7 +86,7 @@ function responseForUse(outcome) {
       code: outcome.state,
       reset: false,
       redeemRequestId: outcome.attempt?.redeemRequestId,
-      message: "The reset-credit outcome is unresolved; the persisted request id will be reconciled before another attempt.",
+      message: "The reset-credit outcome is unknown. Do not resend the request. Check the credit inventory instead.",
     }, { status: 503 });
   }
   const result = outcome.result || {};
@@ -94,6 +113,23 @@ export async function GET(_request, { params }) {
   }
 }
 
+// Review never dispatches a consume request, including on stale or malformed input.
+export async function PATCH(request, { params }) {
+  const body = await request.json().catch(() => null);
+  if (!body || ![body.id, body.status, body.updatedAt].every(value => typeof value === "string" && value.length)
+    || !["used", "unused"].includes(body.decision) || body.verified !== true) {
+    return Response.json({ error: "Verify the original attempt and its outcome first." }, { status: 400 });
+  }
+  const resolved = await getCodexConnection((await params).connectionId);
+  if (resolved.response) return resolved.response;
+  const result = await reviewCodexResetAttempt(resolved.connection, body);
+  if (result.state === "conflict") {
+    return Response.json({ error: "This attempt changed or is still in progress. Refresh the details." }, { status: 409 });
+  }
+  if (result.state !== "reviewed") return responseForUse(result);
+  return Response.json(result);
+}
+
 export async function POST(request, { params }) {
   let connection;
   try {
@@ -105,6 +141,9 @@ export async function POST(request, { params }) {
       } catch {
         return Response.json({ error: "Invalid JSON body." }, { status: 400 });
       }
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "autoUseBeforeExpiryMinutes")) {
+      return Response.json({ error: "Invalid consumption request." }, { status: 400 });
     }
     const auto = Object.prototype.hasOwnProperty.call(body, "autoUseBeforeExpiryMinutes");
     const rawThreshold = auto ? Number(body.autoUseBeforeExpiryMinutes) : 0;
@@ -120,7 +159,7 @@ export async function POST(request, { params }) {
     const resolved = await getCodexConnection(connectionId);
     if (resolved.response) return resolved.response;
     connection = resolved.connection;
-    const outcome = await useCodexResetCredit(connection, {
+    const outcome = await consumeResetCredit(connection, {
       auto,
       thresholdMinutes,
       respectSetting: auto,

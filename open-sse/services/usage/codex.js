@@ -222,6 +222,7 @@ export async function consumeCodexRateLimitResetCredit(accessToken, redeemReques
 
     response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsConsumeUrl, {
       method: "POST",
+      singleDispatch: true,
       headers,
       body: JSON.stringify({ redeem_request_id: redeemRequestId }),
       signal: AbortSignal.timeout(CODEX_RESET_CREDIT_REQUEST_TIMEOUT_MS),

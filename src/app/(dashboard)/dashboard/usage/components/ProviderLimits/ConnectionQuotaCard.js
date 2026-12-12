@@ -114,6 +114,7 @@ export default function ConnectionQuotaCard({
   deletingId,
   togglingId,
   resettingLimitId,
+  codexResetExecutor,
   onResetConfirm,
   onViewCodexResetCredits,
   onViewClaudeResets,
@@ -131,6 +132,7 @@ export default function ConnectionQuotaCard({
   const claudeReset = conn.provider === "claude" ? quota?.raw?.resetCredits : null;
   const resetLabel = isCodex ? "Codex reset credit" : "Claude limit reset";
   const resetCreditCount = getCodexResetCreditCount(quota);
+  const resetReadOnly = isCodex && !codexResetExecutor;
   const isResettingLimit = resettingLimitId === conn.id;
   const rowBusy = deletingId === conn.id || togglingId === conn.id || isResettingLimit;
   const rawQuotas = quota?.quotas || [];
@@ -220,7 +222,7 @@ export default function ConnectionQuotaCard({
               <>
                 <Tooltip
                   text={
-                    resetCreditCount > 0
+                    resetReadOnly ? "Codex reset credits are read-only on this monitor" : resetCreditCount > 0
                       ? claudeReset
                         ? `Use your reset now (${resetCreditCount} left, use by ${formatCreditDate(claudeReset.expiresAt)}) · refills ${formatClaudeResetClears(claudeReset.clears)}`
                         : `Use one ${resetLabel}. Available: ${resetCreditCount}`
@@ -230,9 +232,9 @@ export default function ConnectionQuotaCard({
                   <button
                     type="button"
                     onClick={() => onResetConfirm({ connection: conn, resetCreditCount })}
-                    disabled={resetCreditCount <= 0 || isLoading || rowBusy}
+                    disabled={resetReadOnly || resetCreditCount <= 0 || isLoading || rowBusy}
                     aria-label={
-                      resetCreditCount > 0
+                      resetReadOnly ? `Read-only: ${resetCreditCount} Codex reset credits` : resetCreditCount > 0
                         ? `Use one ${resetLabel}. ${resetCreditCount} available.`
                         : `No ${resetLabel}s available`
                     }
@@ -246,6 +248,7 @@ export default function ConnectionQuotaCard({
                       {isResettingLimit ? "progress_activity" : "restart_alt"}
                     </span>
                     <span>{resetCreditCount}</span>
+                    {resetReadOnly && <span>Read-only</span>}
                   </button>
                 </Tooltip>
                 <Tooltip text={isCodex ? "View Codex reset credit expiry" : "View Claude Code reset expiry"}>

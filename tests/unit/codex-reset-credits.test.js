@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   proxyAwareFetch: vi.fn(),
@@ -46,7 +46,11 @@ vi.mock("open-sse/services/usage.js", () => ({
 }));
 
 describe("Codex reset credits", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", "primary");
+    vi.stubEnv("CODEX_RESET_FEISHU_WEBHOOK", "");
     vi.resetModules();
     vi.clearAllMocks();
     mocks.resolveConnectionProxyConfig.mockResolvedValue({});
@@ -59,6 +63,18 @@ describe("Codex reset credits", () => {
       availableCount: 1,
       credits: [{ id: "credit-1", status: "available", expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString() }],
     });
+  });
+
+  it("rejects unverified reviews and review payloads posted to the consume endpoint", async () => {
+    const { PATCH, POST } = await import("@/app/api/usage/[connectionId]/codex-reset-credits/route.js");
+    const review = { id: "one", status: "unknown", updatedAt: new Date().toISOString(), decision: "unused" };
+    const context = { params: { connectionId: "conn" } };
+    for (const [method, handler] of [["PATCH", PATCH], ["POST", POST]]) {
+      const response = await handler(new Request("http://localhost/", { method, body: JSON.stringify(review) }), context);
+      expect(response.status).toBe(400);
+    }
+    expect(mocks.consumeCodexRateLimitResetCredit).not.toHaveBeenCalled();
+    expect(mocks.updateCodexResetCreditAttempt).not.toHaveBeenCalled();
   });
 
   it("uses workspaceId then chatgptAccountId then accountId as canonical identity", async () => {
@@ -254,13 +270,33 @@ describe("Codex reset credits", () => {
     expect(mocks.getCodexRateLimitResetCredits).not.toHaveBeenCalled();
   });
 
+  it("POST rejects monitor consumption before creating an attempt", async () => {
+    vi.stubEnv("CODEX_RESET_CREDIT_ROLE", "monitor");
+    mocks.getProviderConnectionById.mockResolvedValue({
+      id: "conn_monitor",
+      provider: "codex",
+      authType: "access_token",
+      accessToken: "token",
+      providerSpecificData: { workspaceId: "acct_monitor" },
+    });
+    const { POST } = await import("../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js");
+    const response = await POST(new Request("http://localhost/api/usage/conn_monitor/codex-reset-credits", {
+      method: "POST",
+    }), { params: Promise.resolve({ connectionId: "conn_monitor" }) });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "monitor_only", reset: false });
+    expect(mocks.createCodexResetCreditAttempt).not.toHaveBeenCalled();
+    expect(mocks.consumeCodexRateLimitResetCredit).not.toHaveBeenCalled();
+  });
+
   it("POST returns 409 when there are no reset credits to consume", async () => {
     mocks.getProviderConnectionById.mockResolvedValue({
       id: "conn_1",
       provider: "codex",
       authType: "access_token",
       accessToken: "token",
-      providerSpecificData: {},
+      providerSpecificData: { workspaceId: "acct_no_credit" },
     });
     mocks.consumeCodexRateLimitResetCredit.mockResolvedValue({
       ok: false,
@@ -286,7 +322,7 @@ describe("Codex reset credits", () => {
       "token",
       expect.any(String),
       expect.objectContaining({ strictProxy: false }),
-      {},
+      { workspaceId: "acct_no_credit" },
     );
     expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
@@ -297,7 +333,7 @@ describe("Codex reset credits", () => {
       provider: "codex",
       authType: "access_token",
       accessToken: "token",
-      providerSpecificData: {},
+      providerSpecificData: { workspaceId: "acct_success" },
       testStatus: "unavailable",
       errorCode: 429,
       modelLock_gpt_6_2_sol: "2026-11-30T15:55:21.000Z",
@@ -424,7 +460,7 @@ describe("Codex reset credits", () => {
       provider: "codex",
       authType: "access_token",
       accessToken: "token",
-      providerSpecificData: {},
+      providerSpecificData: { workspaceId: "acct_repeat" },
     });
     mocks.getLatestCodexResetCreditAttempt.mockResolvedValue({
       id: "attempt-confirmed",

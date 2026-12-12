@@ -1,4 +1,5 @@
 import "open-sse/index.js";
+import { notifyCodexReset } from "./codexResetNotify.js";
 
 import {
   createCodexResetCreditAttempt,
@@ -30,7 +31,12 @@ export {
 };
 export const CODEX_RESET_AUTO_USE_POLL_MS = 60000;
 export const CODEX_RESET_AUTO_USE_CONCURRENCY = 3;
-export const CODEX_RESET_CREDIT_UNKNOWN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const COOLDOWN_MS = 30 * 60 * 1000;
+const STALE_DISPATCH_MS = 5 * 60 * 1000;
+
+export function isCodexResetExecutor() {
+  return process.env.CODEX_RESET_CREDIT_ROLE === "primary";
+}
 
 const AUTH_EXPIRED_PATTERNS = [
   "token_expired",
@@ -146,12 +152,17 @@ async function fetchInventory(connection, proxyOptions, deps) {
 }
 
 async function finishAttempt(attempt, status, result, deps) {
-  await deps.updateAttempt(attempt.id, {
+  if (status === "unknown") {
+    console.warn(`[Codex Reset Credits] ${attempt.connectionId}: outcome unknown for attempt ${attempt.id}; redemption paused pending reconciliation`);
+  }
+  const saved = await deps.updateAttempt(attempt.id, {
     status,
     result,
     updatedAt: new Date(deps.now()).toISOString(),
-  });
-  return { attempt: { ...attempt, status, result }, state: status, result };
+  }, attempt);
+  if (!saved) return { attempt, state: "unknown" };
+  void notifyCodexReset(saved, deps.provider);
+  return { attempt: saved, state: status, result };
 }
 
 async function reconcileAttempt(attempt, inventory, deps) {
@@ -159,38 +170,24 @@ async function reconcileAttempt(attempt, inventory, deps) {
   const credit = findCreditByFingerprint(inventory, attempt.creditFingerprint);
   const creditStatus = String(credit?.status || "").toLowerCase();
 
-  if (credit && CONFIRMED_CREDIT_STATES.has(creditStatus)) {
+  if (credit?.id && CONFIRMED_CREDIT_STATES.has(creditStatus)) {
     return await finishAttempt(attempt, "confirmed", { reconciledFromCreditStatus: creditStatus }, deps);
   }
-  if (!credit && inventory.availableCount < attempt.availableCountBefore) {
-    return await finishAttempt(attempt, "confirmed", { reconciledFromAvailableCount: true }, deps);
-  }
-  if (!credit && attempt.creditExpiresAt && deps.now() >= new Date(attempt.creditExpiresAt).getTime()) {
-    return await finishAttempt(attempt, "expired_unresolved", { reason: "credit_expired_before_outcome_was_known" }, deps);
-  }
-  const attemptCreatedAt = new Date(attempt.createdAt).getTime();
-  if (!credit && Number.isFinite(attemptCreatedAt) && deps.now() - attemptCreatedAt >= CODEX_RESET_CREDIT_UNKNOWN_MAX_AGE_MS) {
-    return await finishAttempt(attempt, "expired_unresolved", { reason: "missing_credit_reconciliation_timed_out" }, deps);
-  }
-  if (credit && creditStatus !== "available") {
-    if (creditStatus === "expired") {
-      return await finishAttempt(attempt, "expired_unresolved", { reason: "credit_expired_before_outcome_was_known" }, deps);
-    }
-    return await finishAttempt(attempt, "unknown", { reason: `unrecognized_credit_status:${creditStatus || "missing"}` }, deps);
-  }
-  if (!credit) {
-    return await finishAttempt(attempt, "unknown", { reason: "credit_missing_without_inventory_decrease" }, deps);
-  }
-  return { attempt, state: "retry_same_id" };
+  // Legacy explicit refusals are safe to close. Never take over an in-flight
+  // dispatch: even an available card can be a stale inventory observation.
+  if (attempt.status === "auth_required") return finishAttempt(attempt, "rejected", attempt.result, deps);
+  return { attempt, state: "unknown" };
 }
 
 async function dispatchAttempt(attempt, connection, proxyOptions, deps) {
-  await deps.updateAttempt(attempt.id, {
+  const saved = await deps.updateAttempt(attempt.id, {
     connectionId: connection.id,
     status: "dispatching",
     updatedAt: new Date(deps.now()).toISOString(),
-  });
+  }, attempt);
 
+  if (saved?.status !== "dispatching") return { attempt, state: "unknown" };
+  attempt = { ...attempt, ...saved };
   let result;
   try {
     result = await deps.consumeResetCredit(
@@ -199,7 +196,7 @@ async function dispatchAttempt(attempt, connection, proxyOptions, deps) {
       proxyOptions,
       connection.providerSpecificData,
     );
-    if (isAuthExpired(result) && connection.authType === "oauth" && connection.refreshToken) {
+    if (result.status === 401 && connection.authType === "oauth" && connection.refreshToken) {
       const refreshed = await deps.refreshAndUpdateCredentials(connection, true, proxyOptions);
       connection = refreshed.connection;
       result = await deps.consumeResetCredit(
@@ -215,17 +212,21 @@ async function dispatchAttempt(attempt, connection, proxyOptions, deps) {
 
   if (result.ok) return await finishAttempt(attempt, "confirmed", result, deps);
   if (result.noCredit) return await finishAttempt(attempt, "no_credit", result, deps);
-  if (isAuthExpired(result)) return await finishAttempt(attempt, "auth_required", result, deps);
-  if (result.status >= 500) return await finishAttempt(attempt, "unknown", result, deps);
-  return await finishAttempt(attempt, "rejected", result, deps);
+  if ([401, 403].includes(result.status)) {
+    const denied = await finishAttempt(attempt, "rejected", result, deps);
+    return { ...denied, state: "auth_required" };
+  }
+  if (result.code === "credit_expired" && result.status === 409) return finishAttempt(attempt, "rejected", result, deps);
+  return finishAttempt(attempt, "unknown", result, deps);
 }
 
-export async function useCodexResetCredit(connection, options = {}, injectedDeps = null, state = g) {
-  const deps = injectedDeps || createDefaultDeps();
+export { redeemResetCredit as useCodexResetCredit };
+async function redeemResetCredit(connection, options = {}, injectedDeps = null, state = g) {
+  if (!isCodexResetExecutor()) return { state: "monitor_only" };
+  const deps = { ...(injectedDeps || createDefaultDeps()), provider: connection.provider };
   const auto = options.auto === true;
-  const stableIdentity = getCodexAccountIdentity(connection?.providerSpecificData);
-  if (auto && !stableIdentity) return { state: "unstable_identity", auto: true };
-  const accountIdentity = stableIdentity || `connection:${connection.id}`;
+  const accountIdentity = getCodexAccountIdentity(connection?.providerSpecificData);
+  if (!accountIdentity) return { state: "unstable_identity", auto };
 
   return await withAccountLock(accountIdentity, async () => {
     let prepared = await prepareConnection(connection, deps);
@@ -235,16 +236,7 @@ export async function useCodexResetCredit(connection, options = {}, injectedDeps
     const inventory = fetched.inventory;
 
     const active = await deps.getActiveAttempt(accountIdentity);
-    if (active) {
-      const reconciled = await reconcileAttempt(active, inventory, deps);
-      if (reconciled?.state === "retry_same_id") {
-        if (options.respectSetting === true && !(await resetAutoUseStillEnabled(deps, currentConnection?.provider))) {
-          return { attempt: active, state: "disabled", auto: true };
-        }
-        return await dispatchAttempt(active, currentConnection, prepared.proxyOptions, deps);
-      }
-      return reconciled;
-    }
+    if (active) return reconcileAttempt(active, inventory, deps);
 
     const threshold = normalizeCodexResetAutoUseMinutes(options.thresholdMinutes);
     const credit = auto
@@ -277,13 +269,47 @@ export async function useCodexResetCredit(connection, options = {}, injectedDeps
       createdAt: now,
       updatedAt: now,
     };
-    const attempt = await deps.createAttempt(planned);
+    const attempt = await deps.createAttempt(planned, COOLDOWN_MS);
     if (attempt.id !== planned.id) {
-      const reconciled = await reconcileAttempt(attempt, inventory, deps);
-      if (reconciled?.state !== "retry_same_id") return reconciled;
+      if (["confirmed", "reviewed_unused"].includes(attempt.status)) {
+        return { state: "cooldown", retryAt: new Date(Date.parse(attempt.updatedAt) + COOLDOWN_MS).toISOString() };
+      }
+      return { state: "unknown", attempt };
     }
     return await dispatchAttempt(attempt, currentConnection, prepared.proxyOptions, deps);
   }, state);
+}
+
+function canReview(attempt, now) {
+  return attempt.status === "unknown" || (
+    ["planned", "dispatching"].includes(attempt.status) && now - Date.parse(attempt.updatedAt) >= STALE_DISPATCH_MS
+  );
+}
+
+function publicAttempt(attempt, now) {
+  const { id, status, updatedAt, createdAt, creditExpiresAt, availableCountBefore } = attempt;
+  const until = Date.parse(updatedAt) + COOLDOWN_MS;
+  return {
+    id, status, updatedAt, createdAt, creditExpiresAt, availableCountBefore,
+    canReview: canReview(attempt, now),
+    cooldownUntil: ["confirmed", "reviewed_unused"].includes(status) && until > now ? new Date(until).toISOString() : null,
+  };
+}
+
+export async function reviewCodexResetAttempt(connection, review, injectedDeps = null, state = g) {
+  if (!isCodexResetExecutor()) return { state: "monitor_only" };
+  const identity = getCodexAccountIdentity(connection.providerSpecificData);
+  if (!identity) return { state: "unstable_identity" };
+  const deps = { ...(injectedDeps || createDefaultDeps()), provider: connection.provider };
+  return withAccountLock(identity, async () => {
+    const active = await deps.getActiveAttempt(identity);
+    if (!active || active.id !== review.id || active.updatedAt !== review.updatedAt || active.status !== review.status
+      || !canReview(active, deps.now()) || !["used", "unused"].includes(review.decision)) return { state: "conflict" };
+    const status = review.decision === "used" ? "confirmed" : "reviewed_unused";
+    const saved = await finishAttempt(active, status, { manualReview: review.decision, previousStatus: active.status }, deps);
+    if (saved.state !== status) return { state: "conflict" };
+    return { state: "reviewed", attempt: publicAttempt(saved.attempt, deps.now()) };
+  });
 }
 
 export async function getCodexResetCreditInventory(connection, injectedDeps = null, state = g) {
@@ -292,13 +318,17 @@ export async function getCodexResetCreditInventory(connection, injectedDeps = nu
   return await withAccountLock(accountIdentity, async () => {
     const prepared = await prepareConnection(connection, deps);
     const fetched = await fetchInventory(prepared.connection, prepared.proxyOptions, deps);
+    if (isCodexResetExecutor() && getCodexAccountIdentity(connection.providerSpecificData)) {
+      const latest = await deps.getLatestAttempt(accountIdentity);
+      if (latest) return { ...fetched.inventory, lastAttempt: publicAttempt(latest, deps.now()) };
+    }
     return fetched.inventory;
   }, state);
 }
 
 export async function runCodexResetCreditAutoUseTick(injectedDeps = null, state = g) {
   const deps = injectedDeps || createDefaultDeps();
-  if (state.running) return;
+  if (!isCodexResetExecutor() || state.running) return;
   state.running = true;
   try {
     const settings = await deps.getSettings();
@@ -326,7 +356,7 @@ export async function runCodexResetCreditAutoUseTick(injectedDeps = null, state 
       while (nextIndex < targets.length) {
         const target = targets[nextIndex++];
         try {
-          await useCodexResetCredit(target.connection, {
+          await redeemResetCredit(target.connection, {
             auto: true,
             thresholdMinutes: target.thresholdMinutes,
             respectSetting: true,
@@ -346,7 +376,7 @@ export async function runCodexResetCreditAutoUseTick(injectedDeps = null, state 
 }
 
 export function startCodexResetCreditAutoUse() {
-  if (g.interval) return;
+  if (!isCodexResetExecutor() || g.interval) return;
   runCodexResetCreditAutoUseTick().catch(() => {});
   g.interval = setInterval(() => { runCodexResetCreditAutoUseTick().catch(() => {}); }, CODEX_RESET_AUTO_USE_POLL_MS);
   if (g.interval.unref) g.interval.unref();
