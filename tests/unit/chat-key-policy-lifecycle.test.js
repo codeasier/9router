@@ -11,7 +11,7 @@ vi.mock("open-sse/index.js", () => ({}));
 vi.mock("open-sse/translator/index.js", () => ({ initTranslators: vi.fn() }));
 vi.mock("@/lib/localDb", () => ({
   getSettings: async () => mocks.settings,
-  getApiKeyByKey: async () => ({ policy: { maxConcurrent: 1 } }),
+  getApiKeyByKey: async () => ({ policy: { maxConcurrent: 1, blockedProviders: ["codex"] } }),
   getCustomModels: async () => [],
 }));
 vi.mock("@/sse/services/auth.js", () => ({
@@ -68,6 +68,29 @@ beforeEach(() => {
   });
   mocks.bypass.mockReturnValue(null);
   mocks.upstream.mockResolvedValue(new Response(null, { status: 204 }));
+});
+
+it("isolates dashboard probes from the caller's Codex block and usage", async () => {
+  const { getModelInfo } = await import("@/sse/services/model.js");
+  const { getProviderCredentials } = await import("@/sse/services/auth.js");
+  const { checkAndRefreshToken } = await import("@/sse/services/tokenRefresh.js");
+  const { handleChatCore } = await import("open-sse/handlers/chatCore.js");
+  const { pingModelByKind } = await import("@/app/api/models/test/ping.js");
+  getModelInfo.mockResolvedValue({ provider: "codex", model: "test" });
+  const [endpoint, POST] = routes[1];
+  expect((await POST(request(endpoint, { model: "codex/test" }))).status).toBe(403);
+  expect(getProviderCredentials).not.toHaveBeenCalled();
+  mocks.valid = false;
+  mocks.settings.allowComboModelsOnly = true;
+  const fake = request(endpoint, { model: "codex/test" });
+  fake.headers.set("authorization", "Bearer internal:dashboard-model-test");
+  expect((await POST(fake)).status).toBe(401);
+  getProviderCredentials.mockResolvedValue({ connectionId: "test" });
+  checkAndRefreshToken.mockResolvedValue({ connectionId: "test" });
+  handleChatCore.mockResolvedValue({ success: true, response: Response.json({ choices: [{ message: { content: "ok" } }] }) });
+  expect(await pingModelByKind("codex/test", "llm")).toMatchObject({ ok: true });
+  expect(handleChatCore).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "internal:dashboard-model-test" }));
+  expect(await inflight()).toBe(0);
 });
 
 describe.each(routes)("%s key-policy lifecycle", (endpoint, POST) => {

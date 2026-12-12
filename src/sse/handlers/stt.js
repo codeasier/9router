@@ -12,6 +12,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy.js";
+import { isModelProbe } from "../services/modelProbe.js";
 import { withKeyPolicy, checkProviderBudgetResponse } from "../services/keyPolicy.js";
 import { isCodexFamilyProvider } from "open-sse/providers/codexFamily.js";
 
@@ -52,7 +53,7 @@ export async function handleStt(request) {
 
   const settings = await getSettings();
   const apiKey = extractApiKey(request);
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey && !isModelProbe(request)) {
     if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
     const valid = await isValidApiKey(apiKey);
     if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");

@@ -14,6 +14,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+import { isModelProbe, PROBE_USAGE_KEY } from "../services/modelProbe.js";
 import { withKeyPolicy, checkProviderBudgetResponse } from "../services/keyPolicy.js";
 
 function exactEmbeddingUsage(raw) {
@@ -55,7 +56,7 @@ export async function handleEmbeddings(request) {
 
   // Enforce API key if enabled in settings
   const settings = await getSettings();
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey && !isModelProbe(request)) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
       return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
@@ -157,7 +158,7 @@ async function handleEmbeddingsInner(request, body, url, apiKey) {
           provider,
           model,
           connectionId: credentials.connectionId,
-          apiKey,
+          apiKey: isModelProbe(request) ? PROBE_USAGE_KEY : apiKey,
           endpoint: url.pathname,
           tokens: usage,
           status: "success",

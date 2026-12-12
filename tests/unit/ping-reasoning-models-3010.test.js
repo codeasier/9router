@@ -8,9 +8,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock the heavy Next.js-dependent imports BEFORE importing ping.js.
-vi.mock("@/lib/localDb", () => ({ getApiKeys: vi.fn(async () => [{ key: "test-key", isActive: true }]) }));
+vi.mock("@/app/api/models/test/dispatch.js", () => ({ dispatchProbe: (...args) => fetch(...args) }));
 vi.mock("@/shared/constants/config", () => ({ UPDATER_CONFIG: { appPort: 20127 } }));
-vi.mock("@/shared/utils/machineId", () => ({ getConsistentMachineId: vi.fn(async () => "cli-token") }));
 
 const { pingModelByKind } = await import("../../src/app/api/models/test/ping.js");
 

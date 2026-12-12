@@ -30,6 +30,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { isModelProbe, PROBE_USAGE_KEY } from "../services/modelProbe.js";
 import { withKeyPolicy, checkProviderBudgetResponse } from "../services/keyPolicy.js";
 import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 import { isManagementAuthenticated } from "@/dashboardGuard";
@@ -108,7 +109,7 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
 
   // Enforce API key if enabled in settings
   const settings = await requestDeadline.run(() => getSettings());
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey && !isModelProbe(request)) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
       return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
@@ -157,7 +158,7 @@ async function handleChatWithinDeadline(request, clientRawRequest, requestDeadli
   // locked out of every model by a switch they set for somebody else. Requests
   // authenticated as the dashboard (session cookie) or as this instance's own
   // CLI/self-call (x-9r-cli-token) skip the gate; an ordinary API key does not.
-  if (settings.allowComboModelsOnly && !(await requestDeadline.run(() => isManagementAuthenticated(request)))) {
+  if (settings.allowComboModelsOnly && !isModelProbe(request) && !(await requestDeadline.run(() => isManagementAuthenticated(request)))) {
     const allowedIds = await requestDeadline.run(() => getAllowedComboModelIds());
     // null = combos unreadable (DB down) -> fail open rather than reject everything.
     if (allowedIds && !allowedIds.includes(modelStr)) {
@@ -410,7 +411,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       clientRawRequest,
       connectionId: credentials.connectionId,
       userAgent,
-      apiKey,
+      apiKey: isModelProbe(request) ? PROBE_USAGE_KEY : apiKey,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
       headroomEnabled: !!chatSettings.headroomEnabled,

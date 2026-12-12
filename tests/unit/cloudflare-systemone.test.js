@@ -187,8 +187,7 @@ describe("pingModelByKind for systemone decision vs extraction models (#5748)", 
 
   it("sends fields probe for @cf/cloudflare/clairic and questions probe for @cf/cloudflare/clef", async () => {
     vi.resetModules();
-    vi.doMock("@/lib/localDb", () => ({ getApiKeys: async () => [] }));
-    vi.doMock("@/shared/utils/machineId", () => ({ getConsistentMachineId: async () => "test-cli-token" }));
+    vi.doMock("@/app/api/models/test/dispatch.js", () => ({ dispatchProbe: (...args) => fetch(...args) }));
 
     const { pingModelByKind } = await import("../../src/app/api/models/test/ping.js");
 

@@ -16,6 +16,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+import { isModelProbe, PROBE_USAGE_KEY } from "../services/modelProbe.js";
 import { withKeyPolicy, getPolicyForApiKey, checkProviderAccess, policyErrorResponse } from "../services/keyPolicy.js";
 import { checkComboPolicyResponse } from "../services/comboPolicy.js";
 
@@ -62,7 +63,7 @@ export async function handleImageGeneration(request) {
 
   const apiKey = extractApiKey(request);
   const settings = await getSettings();
-  if (settings.requireApiKey) {
+  if (settings.requireApiKey && !isModelProbe(request)) {
     if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
     const valid = await isValidApiKey(apiKey);
     if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
@@ -91,7 +92,7 @@ export async function handleImageGeneration(request) {
       return await handleComboChat({
         body,
         models: comboModels,
-        handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname }),
+        handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, probe: isModelProbe(request) }),
         log,
         comboName,
         comboStrategy,
@@ -99,7 +100,7 @@ export async function handleImageGeneration(request) {
       });
     }
 
-    return await handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname });
+    return await handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, probe: isModelProbe(request) });
   }, { skipBudget: true });
 }
 
@@ -117,7 +118,7 @@ export async function handleImageGeneration(request) {
  * @param {string} [options.operation] - "generation" (default) or "edit"
  * @param {string} [options.apiKey] - client API key (image gen does not apply budgets)
  */
-export async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, operation = "generation", apiKey = null, endpoint } = {}) {
+export async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, operation = "generation", apiKey = null, endpoint, probe = false } = {}) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
@@ -195,7 +196,7 @@ export async function handleSingleModelImage(body, modelStr, { wantsStream, bina
           provider,
           model,
           connectionId: credentials.connectionId,
-          apiKey,
+          apiKey: probe ? PROBE_USAGE_KEY : apiKey,
           endpoint,
           usage,
         });

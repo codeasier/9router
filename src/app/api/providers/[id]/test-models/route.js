@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isManagementAuthenticated } from "@/dashboardGuard.js";
 import { getProviderConnectionById } from "@/lib/localDb";
 import { getProviderModels, PROVIDER_ID_TO_ALIAS } from "open-sse/config/providerModels.js";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
@@ -11,6 +12,9 @@ import { pingModelByKind } from "@/app/api/models/test/ping";
  * Actual requests go through the internal endpoint that matches each model kind.
  */
 export async function POST(request, { params }) {
+  if (!(await isManagementAuthenticated(request))) {
+    return NextResponse.json({ error: "Management authentication required" }, { status: 401 });
+  }
   try {
     const { id } = await params;
     const connection = await getProviderConnectionById(id);
