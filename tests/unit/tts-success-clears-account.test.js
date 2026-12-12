@@ -30,6 +30,7 @@ vi.mock("@/lib/localDb", () => ({
 vi.mock("@/sse/services/model.js", () => ({
   getModelInfo: mocks.getModelInfo,
   getComboModels: mocks.getComboModels,
+  resolveComboTarget: async () => null,
 }));
 
 vi.mock("@/sse/services/keyAccess.js", () => ({

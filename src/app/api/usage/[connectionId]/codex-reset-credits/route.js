@@ -1,6 +1,7 @@
 import "open-sse/index.js";
 
-import { getProviderConnectionById } from "@/lib/localDb";
+import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
+import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import {
   getCodexResetCreditInventory,
   MAX_CODEX_RESET_AUTO_USE_MINUTES,
@@ -124,6 +125,9 @@ export async function POST(request, { params }) {
       thresholdMinutes,
       respectSetting: auto,
     });
+    if (outcome.state === "confirmed") {
+      await clearLocalRateLimitLocks(connection).catch(() => console.warn("Failed to clear local Codex locks after reset"));
+    }
     return responseForUse(outcome);
   } catch (error) {
     console.warn(`[Codex Reset Credits] ${connection?.id || "unknown"}: ${error.message}`);

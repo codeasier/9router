@@ -15,6 +15,7 @@ vi.mock("@/sse/services/auth.js", () => ({
 }));
 vi.mock("@/sse/services/model.js", () => ({
   getComboModels: vi.fn(),
+  resolveComboTarget: async () => null,
   getModelInfo: async (id) => ({ provider: "xai", model: id.slice(4) }),
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({

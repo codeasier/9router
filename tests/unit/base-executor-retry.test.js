@@ -13,6 +13,7 @@ describe("MiniMax Code response headers timeout", () => {
   it.each(["minimax-code", "minimax-code-global"])("applies the configured timeout to %s", async (provider) => {
     vi.stubEnv("FETCH_CONNECT_TIMEOUT_MS", "60000");
     vi.stubEnv("MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS", "180000");
+    vi.stubEnv("CHAT_BUILD_TIMEOUT_MS", "200000");
     vi.resetModules();
     vi.useFakeTimers();
     try {
@@ -38,7 +39,7 @@ describe("MiniMax Code response headers timeout", () => {
           signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
         });
       });
-      const timedOut = expect(executor.execute(request)).rejects.toThrow("Upstream did not send response headers within 180000 ms");
+      const timedOut = expect(executor.execute(request)).rejects.toMatchObject({ code: "UPSTREAM_HEADERS_TIMEOUT" });
       await vi.advanceTimersByTimeAsync(180000);
       await timedOut;
     } finally {

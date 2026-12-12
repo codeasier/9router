@@ -17,6 +17,7 @@ vi.mock("@/lib/localDb", () => ({
   validateApiKey: vi.fn(),
 }));
 vi.mock("@/lib/network/connectionProxy", () => ({
+  toCredentialProxyFields: () => ({}),
   resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig,
   pickProxyPoolId: vi.fn(),
 }));

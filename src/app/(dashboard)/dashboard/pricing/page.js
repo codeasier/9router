@@ -52,11 +52,7 @@ export default function PricingSettingsPage() {
   const catalogProviders = useMemo(() => new Set(Object.keys(getDefaultPricing() || {})), []);
 
   return (
-<<<<<<<< HEAD:src/app/(dashboard)/dashboard/settings/pricing/page.js
     <div className="max-w-5xl mx-auto space-y-6">
-========
-    <div className="space-y-6">
->>>>>>>> 4c402d8f (fix(ui): mount Pricing in the dashboard System menu so custom rates are reachable):src/app/(dashboard)/dashboard/pricing/page.js
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div>

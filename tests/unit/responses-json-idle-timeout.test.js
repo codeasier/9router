@@ -66,7 +66,10 @@ describe("non-streaming Responses idle timeout", () => {
     const stream = upstream();
     stream.send(created);
     const execute = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValue({ response: stream.response });
-    const pending = new CodexExecutor().execute({ body: {}, stream: true, clientRequestedStreaming: false });
+    const { createRequestDeadline } = await import("../../open-sse/utils/requestDeadline.js");
+    const requestDeadline = createRequestDeadline({ timeoutMs: IDLE_MS + 1000 });
+    const pending = new CodexExecutor().execute({ body: {}, stream: true, clientRequestedStreaming: false, requestDeadline })
+      .finally(() => requestDeadline.dispose());
 
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     if (!stream.cancel.mock.calls.length) stream.close();

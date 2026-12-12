@@ -15,7 +15,7 @@ function context(options = {}) {
   return value;
 }
 function args(requestDeadline, extra = {}) {
-  return { model: "gpt-test", body: { model: "gpt-test", input: "hello" }, stream: true, credentials: {}, requestDeadline, ...extra };
+  return { model: "gpt-test", body: { model: "gpt-test", input: "hello" }, stream: true, credentials: { availableAccountCount: 1 }, requestDeadline, ...extra };
 }
 function sse(text, cancel = vi.fn(), close = false) {
   return new Response(new ReadableStream({

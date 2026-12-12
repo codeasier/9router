@@ -10,6 +10,7 @@ vi.mock("@/sse/services/auth.js", () => ({
 }));
 vi.mock("@/sse/services/model.js", () => ({
   getComboModels: async () => null,
+  resolveComboTarget: async () => null,
   getModelInfo: async (id) => ({ provider: "openrouter", model: id.slice("openrouter/".length) }),
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({

@@ -106,7 +106,7 @@ describe("HuggingFace image generation — end to end", () => {
   it("posts FLUX.1 Kontext's single image_url", async () => {
     await generate({ prompt: "make it green", image: "data:image/png;base64,AAAB" }, "black-forest-labs/FLUX.1-Kontext-dev");
 
-    const [url, init] = global.fetch.mock.calls[0];
+    const [url, init] = proxyAwareFetch.mock.calls[0];
     expect(url).toBe("https://router.huggingface.co/fal-ai/fal-ai/flux-kontext/dev");
     expect(JSON.parse(init.body)).toEqual({ prompt: "make it green", sync_mode: true, image_url: "data:image/png;base64,AAAB" });
   });
@@ -137,32 +137,30 @@ describe("HuggingFace image generation — end to end", () => {
   });
 
   it("fetches an image fal sent as a URL", async () => {
-    global.fetch = vi
-      .fn()
-      .mockResolvedValueOnce(mockFalResponse([{ url: "https://v3.fal.media/files/x.png" }]))
-      .mockResolvedValueOnce(mockBinaryResponse());
+    proxyAwareFetch.mockResolvedValueOnce(mockFalResponse([{ url: "https://v3.fal.media/files/x.png" }]));
+    proxyAwareFetch.mockResolvedValueOnce(mockBinaryResponse());
 
     const result = await generate({ prompt: "x" }, "black-forest-labs/FLUX.1-schnell");
 
-    expect(global.fetch.mock.calls[1][0]).toBe("https://v3.fal.media/files/x.png");
+    expect(proxyAwareFetch.mock.calls[1][0]).toBe("https://v3.fal.media/files/x.png");
     const payload = await result.response.json();
     expect(payload.data[0].b64_json).toBe(PNG_B64);
   });
 
   it("returns every image of a batch", async () => {
-    global.fetch = vi.fn().mockResolvedValue(
+    proxyAwareFetch.mockResolvedValue(
       mockFalResponse([{ url: `data:image/png;base64,${PNG_B64}` }, { url: `data:image/png;base64,${PNG_B64}` }])
     );
 
     const result = await generate({ prompt: "x", n: 2 }, "black-forest-labs/FLUX.1-schnell");
 
-    expect(JSON.parse(global.fetch.mock.calls[0][1].body).num_images).toBe(2);
+    expect(JSON.parse(proxyAwareFetch.mock.calls[0][1].body).num_images).toBe(2);
     const payload = await result.response.json();
     expect(payload.data).toHaveLength(2);
   });
 
   it("fails clearly when fal answers without an image", async () => {
-    global.fetch = vi.fn().mockResolvedValue(mockFalResponse([]));
+    proxyAwareFetch.mockResolvedValue(mockFalResponse([]));
 
     const result = await generate({ prompt: "x" }, "black-forest-labs/FLUX.1-schnell");
 
@@ -171,7 +169,7 @@ describe("HuggingFace image generation — end to end", () => {
   });
 
   it("keeps the legacy payload and binary reply for a self-hosted endpoint", async () => {
-    global.fetch = vi.fn().mockResolvedValue(mockBinaryResponse());
+    proxyAwareFetch.mockResolvedValue(mockBinaryResponse());
 
     const result = await handleImageGenerationCore({
       body: { prompt: "x" },

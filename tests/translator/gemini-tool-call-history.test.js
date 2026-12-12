@@ -110,7 +110,11 @@ describe("Gemini → Antigravity native payload preservation", () => {
     expect(translated.request.contents).toBe(body.contents);
     expect(translated.request.tools).toBe(body.tools);
     const out = new AntigravityExecutor().transformRequest(model, translated, stream, credentials);
-    expect(out.request.contents).toEqual(payload.contents);
+    // Vertex requires Claude tool results before text; preserve all other fields.
+    const expected = structuredClone(payload.contents);
+    const [beforeText, result, ...rest] = expected[2].parts;
+    expected[2].parts = [result, beforeText, ...rest];
+    expect(out.request.contents).toEqual(expected);
     // Official v0.5.123 leads generation requests with the Antigravity identity
     // prompt when the client's system instruction does not carry it (fake-429 guard).
     expect(out.request.systemInstruction).toEqual({ ...payload.systemInstruction, parts: [{ text: ANTIGRAVITY_DEFAULT_SYSTEM }, ...payload.systemInstruction.parts] });
@@ -131,7 +135,7 @@ describe("Gemini → Antigravity native payload preservation", () => {
     const before = structuredClone(body);
     const final = finalRequest(body);
     expect(emitted(final).responses.map((r) => r.response)).toEqual([nested, value]);
-    expect(final.request.contents[2].parts[1]).toEqual({ text: "between" });
+    expect(final.request.contents[2].parts[2]).toEqual({ text: "between" });
     expect(body).toEqual(before);
   });
 
@@ -345,7 +349,7 @@ describe("Gemini → Antigravity Claude final requests", () => {
     ]);
     const mixedTurn = final.request.contents[2].parts;
     expect(mixedTurn.map((p) => p.text || p.functionResponse?.response.label)).toEqual([
-      "first", "between results", "second", "next round",
+      "first", "second", "between results", "next round",
     ]);
     expect(emitted(finalRequest(body, model, stream)).calls).toEqual(out.calls);
     expect(body).toEqual(before);

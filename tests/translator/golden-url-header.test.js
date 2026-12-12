@@ -17,7 +17,7 @@ const SPECIAL_CRED = {
 // Providers that need their own executor (buildUrl/buildHeaders not in DefaultExecutor) → skipped in this golden.
 // They are locked separately in the 11-provider edge tests / dedicated unit tests.
 const SPECIALIZED = new Set([
-  "antigravity", "azure", "gemini-cli", "github", "iflow", "qoder", "kiro",
+  "antigravity", "azure", "gemini-cli", "google-ai-plan", "github", "iflow", "qoder", "kiro",
   "codex", "codex-backup", "cursor", "vertex", "vertex-partner", "opencode",
   "opencode-go", "volceapi", "grok-web", "perplexity-web", "ollama-local", "commandcode",
   "xiaomi-tokenplan", "mimo-free",
