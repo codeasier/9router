@@ -15,6 +15,8 @@ vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: vi.fn(async () => 
 const { GET, buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 const { GET: getComboProtocols } = await import("../../src/app/api/combos/[id]/protocols/route.js");
 const { modelProtocols } = await import("../../src/sse/services/modelProtocols.js");
+const translator = await import("open-sse/translator/index.js");
+const { FORMATS } = await import("open-sse/translator/formats.js");
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -25,6 +27,59 @@ beforeEach(() => {
   db.getSettings.mockResolvedValue({});
   db.getCustomModels.mockResolvedValue([]);
   db.getModelAliases.mockResolvedValue({});
+});
+
+describe("accepted input protocols", () => {
+  it("intersects native and translated routes independently through aliases", async () => {
+    db.getProviderConnections.mockResolvedValue([{ provider: "openai" }, { provider: "gemini" }]);
+    db.getModelAliases.mockResolvedValue({ shortcut: "inner" });
+    db.getCombos.mockResolvedValue([
+      { name: "inner", models: ["openai/gpt-4o"] },
+      { name: "mixed", models: ["shortcut", "gemini/gemini-2.5-pro"] },
+      { name: "unknown", models: ["shortcut", "openai/not-a-real-model"] },
+      { name: "cycle", models: ["shortcut", "cycle"] },
+    ]);
+    const [inner, mixed, unknown, cycle] = (await (await GET()).json()).data;
+    expect(inner.protocols).toEqual(["openai-chat"]);
+    expect(inner.accepted_protocols).toEqual(["openai-chat", "openai-responses", "anthropic-messages", "google-generate-content"]);
+    expect(mixed).not.toHaveProperty("protocols");
+    expect(mixed.accepted_protocols).toEqual(inner.accepted_protocols);
+    for (const row of [unknown, cycle]) expect(row).not.toHaveProperty("accepted_protocols");
+
+    const disabled = vi.spyOn(translator, "canTranslateRoundTrip").mockImplementation((from, to) => from === to);
+    try {
+      const [native, disjoint] = (await (await GET()).json()).data;
+      expect(native.accepted_protocols).toEqual(["openai-chat"]);
+      expect(disjoint.accepted_protocols).toEqual([]);
+    } finally {
+      disabled.mockRestore();
+    }
+  });
+
+  it("distinguishes inactive connections from unknown routing", async () => {
+    db.getProviderConnections.mockResolvedValue([{ provider: "openai", isActive: false }]);
+    db.getCombos.mockResolvedValue([{ name: "off", models: ["openai/gpt-4o"] }]);
+    expect((await (await GET()).json()).data[0].accepted_protocols).toEqual([]);
+    db.getSettings.mockRejectedValue(new Error("unavailable"));
+    expect((await (await GET()).json()).data[0]).not.toHaveProperty("accepted_protocols");
+  });
+
+  it("translates Messages tools to Responses and streams a tool call back", () => {
+    const from = FORMATS.CLAUDE, to = FORMATS.OPENAI_RESPONSES;
+    const request = translator.translateRequest(from, to, "example", {
+      messages: [{ role: "user", content: "Check weather" }],
+      tools: [{ name: "weather", input_schema: { type: "object" } }],
+    }, true);
+    expect(request.tools[0]).toMatchObject({ type: "function", name: "weather" });
+    const state = translator.initState(from);
+    const events = [
+      { type: "response.output_item.added", output_index: 0, item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "weather" } },
+      { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta: '{"city":"Paris"}' },
+      { type: "response.completed", response: { status: "completed" } },
+    ].flatMap((chunk) => translator.translateResponse(to, from, chunk, state));
+    expect(events).toContainEqual(expect.objectContaining({ content_block: expect.objectContaining({ type: "tool_use", name: "weather" }) }));
+    expect(events).toContainEqual(expect.objectContaining({ delta: { type: "input_json_delta", partial_json: '{"city":"Paris"}' } }));
+  });
 });
 
 describe("native protocol metadata", () => {
@@ -151,6 +206,7 @@ describe("native protocol metadata", () => {
     db.getProviderConnections.mockResolvedValue([{ provider, providerSpecificData: { apiType: "responses" } }]);
     const body = await (await GET()).json();
     expect(body.data[0]).toMatchObject({ protocols: ["openai-responses"], recommended_protocol: "openai-responses" });
+    expect(body.data[0].accepted_protocols).toContain("anthropic-messages");
   });
 
   it("derives the combo fields from its configured members", async () => {

@@ -262,6 +262,18 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
 }
 
 // Check if translation needed
+// Discovery must require both legs: translation itself may pass through a
+// chunk unchanged when a bridge is missing.
+function hasPath(registry, from, to) {
+  return registry.has(`${from}:${to}`) || (
+    registry.has(`${from}:${FORMATS.OPENAI}`) && registry.has(`${FORMATS.OPENAI}:${to}`)
+  );
+}
+
+export function canTranslateRoundTrip(source, target) {
+  return source === target || (hasPath(requestRegistry, source, target) && hasPath(responseRegistry, target, source));
+}
+
 export function needsTranslation(sourceFormat, targetFormat) {
   return sourceFormat !== targetFormat;
 }

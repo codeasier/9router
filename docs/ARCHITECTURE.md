@@ -564,7 +564,18 @@ former. The protocol names and inbound endpoints are:
 | `anthropic-messages` | `POST /v1/messages` |
 | `google-generate-content` | `POST /v1beta/models/{id}:generateContent` |
 
-These fields describe formats whose selected upstream format matches the
+For client filtering, use `accepted_protocols` when present. It includes native
+inputs and inputs with both request and streaming response converters (direct
+or via OpenAI Chat). For example, a Responses-only upstream can accept
+`anthropic-messages` through translation. All active accounts and all members
+of nested combos, including alias targets, must support the input. A manual
+native protocol list does not enable conversion. `[]` means no common input
+(including no active connection for a credentialed provider); a missing field
+means unknown, e.g. an unresolved model, cycle or unavailable routing snapshot.
+This describes local routing, not live quota, upstream availability or model
+tool capability; check `capabilities.tools` separately.
+
+`protocols` and `recommended_protocol` describe formats whose selected upstream format matches the
 incoming format, based on current local configuration and the routing code;
 they do not assert that an upstream account will accept a request. Discovery
 does not probe the upstream. The result accounts for model format guards,

@@ -29,7 +29,7 @@ import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { configuredComboProtocols, resolveComboCapabilities } from "@/shared/utils/comboCapabilities.js";
 import { getModelInfo } from "@/sse/services/model.js";
-import { comboProtocols, modelProtocols, protocolFields } from "@/sse/services/modelProtocols.js";
+import { comboProtocolFields, modelProtocolFields, protocolFields } from "@/sse/services/modelProtocols.js";
 import { comboScoreInfo, customModelKey, modelScoreInfo } from "@/sse/services/modelScores.js";
 import { mergeCustomHeaders } from "../../../../../open-sse/utils/customHeaders.js";
 
@@ -423,12 +423,12 @@ async function collectComboModels(combos, kindFilter, protocolContext, customMod
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
       // Stored combo properties win over derivation, including when the
       // routing snapshot is unavailable.
+      if (protocolContext) {
+        Object.assign(entry, await comboProtocolFields(combo, combosByName, getModelInfo, protocolContext));
+      }
       const configuredProtocols = configuredComboProtocols(combo);
       if (configuredProtocols) {
         Object.assign(entry, protocolFields(configuredProtocols.protocols, configuredProtocols.recommended));
-      } else if (protocolContext) {
-        const protocols = await comboProtocols(combo, combosByName, getModelInfo, protocolContext.settings, protocolContext.connections);
-        Object.assign(entry, protocolFields(protocols));
       }
     }
     models.push(entry);
@@ -500,6 +500,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       customModelKeys = null;
     }
   }
+  if (protocolContext) protocolContext.customModelKeys = customModelKeys;
   const models = await collectComboModels(combos, kindFilter, protocolContext, customModelKeys);
   if (combosOnly) {
     return dedupeModels(models);
@@ -566,7 +567,7 @@ export async function buildModelsList(kindFilter, options = {}) {
             ? { capability_score: score.score, ...(score.estimated ? { capability_score_estimated: true } : {}) }
             : {}),
           ...(protocolContext && modelKind(model) === LLM_KIND
-            ? protocolFields(modelProtocols(providerId, model.id, protocolContext.settings, protocolContext.connections))
+            ? modelProtocolFields(providerId, model.id, protocolContext)
             : {}),
         });
       }
@@ -590,7 +591,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (protocolContext) {
         try {
           const info = await getModelInfo(entry.id);
-          Object.assign(entry, protocolFields(modelProtocols(info?.provider, info?.model, protocolContext.settings, protocolContext.connections)));
+          Object.assign(entry, modelProtocolFields(info?.provider, info?.model, protocolContext));
         } catch {
           // An unresolved custom prefix leaves its protocol unknown.
         }
@@ -760,7 +761,7 @@ export async function buildModelsList(kindFilter, options = {}) {
             model.capability_score = score.score;
             if (score.estimated) model.capability_score_estimated = true;
           }
-          if (protocolContext) Object.assign(model, protocolFields(modelProtocols(providerId, modelId, protocolContext.settings, protocolContext.connections)));
+          if (protocolContext) Object.assign(model, modelProtocolFields(providerId, modelId, protocolContext));
           let contextWindow = caps?.contextWindow;
           let maxOutput = caps?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial
